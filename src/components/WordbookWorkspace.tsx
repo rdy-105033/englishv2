@@ -83,7 +83,7 @@ export function WordbookWorkspace({
       const text = await file.text();
       const parsed = JSON.parse(text);
       if (!Array.isArray(parsed)) {
-        setImportFeedback('匯入失敗：檔案格式必須為單字卡陣列 JSON。');
+        setImportFeedback('匯入失敗：備份檔案格式不正確。');
         return;
       }
       const valid = parsed.filter(
@@ -97,7 +97,7 @@ export function WordbookWorkspace({
       onImportDeck(valid);
       setImportFeedback(`成功匯入 ${valid.length} 張單字卡並合併至現有單字庫。`);
     } catch {
-      setImportFeedback('匯入失敗：無法解析 JSON 檔案內容。');
+      setImportFeedback('匯入失敗：無法讀取備份檔案內容。');
     } finally {
       e.target.value = '';
     }
@@ -203,7 +203,7 @@ export function WordbookWorkspace({
           <div className="space-y-1.5">
             <h2 className="text-sm font-semibold text-slate-900">單字庫備份與詞庫管理</h2>
             <p className="text-xs leading-relaxed text-slate-600">
-              學習進度儲存在瀏覽器本機空間，可隨時匯出 JSON 備份，或在其他裝置匯入接續複習。
+              學習進度儲存在瀏覽器本機空間，可隨時匯出備份檔案，或在其他裝置匯入接續複習。
             </p>
           </div>
 
@@ -221,7 +221,7 @@ export function WordbookWorkspace({
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>匯出 JSON</span>
+                <span>匯出備份</span>
               </button>
               <button
                 type="button"

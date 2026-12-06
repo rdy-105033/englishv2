@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { DeployGuideWorkspace } from './components/DeployGuideWorkspace';
 import { LookupWorkspace } from './components/LookupWorkspace';
 import { SrsReviewWorkspace } from './components/SrsReviewWorkspace';
 import { WordbookWorkspace } from './components/WordbookWorkspace';
@@ -20,7 +19,7 @@ import {
   saveStudyStats,
 } from './utils/storage';
 
-type ActiveTab = 'lookup' | 'review' | 'wordbook' | 'deploy';
+type ActiveTab = 'lookup' | 'review' | 'wordbook';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
@@ -213,17 +212,6 @@ export default function App() {
             >
               單字庫
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('deploy')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === 'deploy'
-                  ? 'text-slate-900 border-sky-700 font-semibold'
-                  : 'border-transparent hover:text-slate-900'
-              }`}
-            >
-              部署指南
-            </button>
           </nav>
 
           {/* Zone 3: Primary CTA */}
@@ -248,7 +236,6 @@ export default function App() {
               { id: 'lookup', label: 'AI 查單字' },
               { id: 'review', label: '間隔複習' },
               { id: 'wordbook', label: '單字庫' },
-              { id: 'deploy', label: '部署指南' },
             ] as const
           ).map((item) => (
             <button
@@ -289,7 +276,7 @@ export default function App() {
             onUpdateNote={handleUpdateNote}
             onBackToLookup={() => setActiveTab('lookup')}
           />
-        ) : activeTab === 'wordbook' ? (
+        ) : (
           <WordbookWorkspace
             deck={deck}
             onInspectInDictionary={(entry) => {
@@ -302,8 +289,6 @@ export default function App() {
             onImportDeck={handleImportDeck}
             onRestoreStarterPack={handleRestoreStarterPack}
           />
-        ) : (
-          <DeployGuideWorkspace />
         )}
       </main>
 
@@ -311,7 +296,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white py-6">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
           <span>詞境 LexiAtlas · 高中英文學習與 SM-2 間隔重複記憶系統</span>
-          <span>支援 GitHub 版本管理與 Vercel Serverless 部署</span>
+          <span>學測核心詞彙 · AI 語境解析 · 個人化記憶排程</span>
         </div>
       </footer>
     </div>
