@@ -1,5 +1,6 @@
-import { Download, RotateCcw, Search, Trash2, Upload, Volume2 } from 'lucide-react';
+import { CheckCircle2, Download, Layers, RotateCcw, Search, Trash2, Upload, Volume2 } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { VOCAB_PACKS } from '../data/vocabPacks';
 import type { CardStatus, DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { speakEnglish } from '../utils/speech';
 import {
@@ -17,6 +18,7 @@ interface WordbookWorkspaceProps {
   onUpdateNote: (cardId: string, note: string) => void;
   onImportDeck: (cards: SrsCard[]) => void;
   onRestoreStarterPack: () => void;
+  onAddVocabPack: (entries: DictionaryEntry[]) => number;
 }
 
 type FilterOption = 'all' | 'due' | CardStatus;
@@ -29,12 +31,16 @@ export function WordbookWorkspace({
   onUpdateNote,
   onImportDeck,
   onRestoreStarterPack,
+  onAddVocabPack,
 }: WordbookWorkspaceProps) {
   const [filter, setFilter] = useState<FilterOption>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCardId, setSelectedCardId] = useState<string | null>(deck[0]?.id ?? null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const [packFeedback, setPackFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const deckIdSet = useMemo(() => new Set(deck.map((c) => c.id.toLowerCase())), [deck]);
 
   const now = Date.now();
   const dueCount = deck.filter((c) => isCardDue(c, now)).length;
@@ -249,6 +255,79 @@ export function WordbookWorkspace({
               <span>補充學測高頻精選詞彙（不覆蓋現有進度）</span>
             </button>
           </div>
+        </div>
+      </section>
+
+      {/* Level 3-6 Curated Vocabulary Packs */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-sky-700" />
+              <span>高中 7000 單字 · Level 3–6 主題詞庫包一鍵匯入</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              依大考中心級數與 108 課綱主題分類，點選即可將尚未收錄的單字加入您的 SRS 複習清單
+            </p>
+          </div>
+          {packFeedback ? (
+            <span className="text-xs font-medium text-emerald-700">{packFeedback}</span>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {VOCAB_PACKS.map((pack) => {
+            const missingCount = pack.entries.filter(
+              (e) => !deckIdSet.has(e.word.toLowerCase())
+            ).length;
+            const allImported = missingCount === 0;
+            return (
+              <div
+                key={pack.id}
+                className="border border-slate-200 rounded-lg p-4 flex flex-col justify-between gap-3 bg-slate-50/50"
+              >
+                <div className="space-y-1.5">
+                  <div className="text-xs text-slate-500">
+                    {pack.levelLabel} · {pack.topicLabel}
+                  </div>
+                  <h3 className="text-sm font-semibold text-slate-900">{pack.title}</h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">{pack.descriptionZh}</p>
+                  <div className="text-xs font-mono-tabular text-slate-500 pt-1">
+                    收錄：{pack.entries.map((e) => e.word).join(' · ')}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/80">
+                  <span className="text-xs text-slate-500 font-mono-tabular">
+                    共 {pack.entries.length} 字 ·{' '}
+                    {allImported ? '已全數收錄' : `可新增 ${missingCount} 字`}
+                  </span>
+
+                  {allImported ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>已全部加入</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const added = onAddVocabPack(pack.entries);
+                        setPackFeedback(
+                          added > 0
+                            ? `已將「${pack.title}」的 ${added} 個新單字加入複習清單。`
+                            : `「${pack.title}」中的單字已全數在單字庫內。`
+                        );
+                      }}
+                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      一鍵加入 ({missingCount})
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
 

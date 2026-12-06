@@ -68,3 +68,50 @@ export interface StudyStats {
   todayReviewCount: number;
   todayDate: string; // YYYY-MM-DD
 }
+
+export interface ScannedWordItem {
+  word: string;
+  partOfSpeech: string;
+  meaningZh: string;
+  twHighSchoolLevel: string;
+  contextSentence: string;
+  reasonZh: string;
+}
+
+export interface ImageScanResult {
+  detectedSummaryZh: string;
+  words: ScannedWordItem[];
+}
+
+export interface ClozeWordBankOption {
+  word: string;
+  partOfSpeech: string;
+  meaningZh: string;
+}
+
+export interface ClozeBlankItem {
+  blankNumber: number;
+  answerWord: string;
+  partOfSpeech: string;
+  explanationZh: string;
+}
+
+export interface ClozeQuizData {
+  titleEn: string;
+  titleZh: string;
+  topicTag: string;
+  passageWithBlanks: string; // Uses {{1}}, {{2}}, ... placeholders
+  translationZh: string;
+  wordBank: ClozeWordBankOption[];
+  blanks: ClozeBlankItem[];
+}
+
+export interface VocabPack {
+  id: string;
+  title: string;
+  levelLabel: string;
+  topicLabel: string;
+  descriptionZh: string;
+  entries: DictionaryEntry[];
+}
+

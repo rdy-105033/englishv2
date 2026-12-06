@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { lookupWordWithAI } from './lib/dictionary-ai.ts';
+import { generateClozeQuiz, scanImageVocabulary } from './lib/study-ai.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,7 +11,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '6mb' }));
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -29,6 +30,39 @@ app.post('/api/lookup', async (req, res) => {
     const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     res.status(statusCode).json({
       error: err.message || '查詢單字時發生伺服器錯誤，請稍後再試。',
+    });
+  }
+});
+
+app.post('/api/scan-image', async (req, res) => {
+  try {
+    const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'image/jpeg';
+    const focusMode = req.body?.focusMode === 'all' ? 'all' : 'highschool';
+
+    const result = await scanImageVocabulary({ imageBase64, mimeType, focusMode });
+    res.json({ result });
+  } catch (error) {
+    const err = error as Error & { statusCode?: number };
+    const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    res.status(statusCode).json({
+      error: err.message || '圖片偵測單字時發生伺服器錯誤，請稍後再試。',
+    });
+  }
+});
+
+app.post('/api/quiz/cloze', async (req, res) => {
+  try {
+    const targetWords = Array.isArray(req.body?.targetWords) ? req.body.targetWords : [];
+    const topicHint = typeof req.body?.topicHint === 'string' ? req.body.topicHint : undefined;
+
+    const quiz = await generateClozeQuiz({ targetWords, topicHint });
+    res.json({ quiz });
+  } catch (error) {
+    const err = error as Error & { statusCode?: number };
+    const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    res.status(statusCode).json({
+      error: err.message || '生成文意選填測驗時發生伺服器錯誤，請稍後再試。',
     });
   }
 });

@@ -1,4 +1,8 @@
-export function speakEnglish(text: string, accent: 'US' | 'UK' = 'US'): void {
+export function speakEnglish(
+  text: string,
+  accent: 'US' | 'UK' = 'US',
+  rate = 0.92
+): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return;
   }
@@ -6,7 +10,7 @@ export function speakEnglish(text: string, accent: 'US' | 'UK' = 'US'): void {
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = accent === 'UK' ? 'en-GB' : 'en-US';
-  utterance.rate = 0.92;
+  utterance.rate = rate;
 
   const voices = window.speechSynthesis.getVoices();
   const targetLang = accent === 'UK' ? 'en-GB' : 'en-US';

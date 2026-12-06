@@ -1,7 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { DictionaryEntry } from '../src/types/vocabulary.ts';
 
-function getGeminiClient(): GoogleGenAI {
+export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     const err = new Error(
@@ -242,20 +242,26 @@ export async function lookupWordWithAI(rawQuery: string): Promise<DictionaryEntr
     }
   }
 
-  const message = lastError instanceof Error ? lastError.message : '查詢時發生未知錯誤，請稍後再試。';
+  throw mapGeminiError(lastError);
+}
+
+export function mapGeminiError(lastError: unknown): Error & { statusCode?: number } {
+  const message = lastError instanceof Error ? lastError.message : 'AI 處理時發生未知錯誤，請稍後再試。';
   const err = new Error(message) as Error & { statusCode?: number };
   const upstreamStatus = (lastError as { status?: number })?.status;
   if (upstreamStatus === 403 || message.includes('PERMISSION_DENIED')) {
     err.statusCode = 403;
-    err.message = 'Gemini API 權限遭拒，請檢查 Secrets 面板中的 GEMINI_API_KEY 是否有效。';
+    err.message = 'AI 服務權限遭拒，請檢查系統環境變數設定。';
   } else if (upstreamStatus === 429 || message.includes('RESOURCE_EXHAUSTED')) {
     err.statusCode = 429;
-    err.message = '目前 AI 查詢請求頻率已達上限，請稍候幾秒後再試。';
+    err.message = '目前 AI 請求頻率較高，請稍候幾秒後再試。';
   } else if (upstreamStatus === 400 && message.includes('API_KEY')) {
     err.statusCode = 400;
-    err.message = 'GEMINI_API_KEY 格式無效，請在 Secrets 或 Vercel 環境變數中重新設定。';
+    err.message = 'API 金鑰格式無效，請確認設定是否正確。';
+  } else if ((lastError as { statusCode?: number })?.statusCode) {
+    err.statusCode = (lastError as { statusCode?: number }).statusCode;
   } else {
     err.statusCode = 502;
   }
-  throw err;
+  return err;
 }

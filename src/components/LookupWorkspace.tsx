@@ -1,9 +1,10 @@
-import { AlertCircle, ArrowRight, Search, Sparkles } from 'lucide-react';
+import { AlertCircle, ArrowRight, Camera, Search, Sparkles } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { getStatusLabelZh, isCardDue } from '../utils/srs';
 import { DictionaryEntryView } from './DictionaryEntryView';
+import { PhotoVocabScanner } from './PhotoVocabScanner';
 
 interface LookupWorkspaceProps {
   currentEntry: DictionaryEntry;
@@ -15,6 +16,7 @@ interface LookupWorkspaceProps {
   todayReviewCount: number;
   onLookupWord: (query: string, forceRefresh?: boolean) => void;
   onAddToDeck: (entry: DictionaryEntry) => void;
+  onBatchAddWords: (words: string[]) => Promise<{ addedCount: number; failedWords: string[] }>;
   onStartReview: () => void;
 }
 
@@ -37,9 +39,11 @@ export function LookupWorkspace({
   todayReviewCount,
   onLookupWord,
   onAddToDeck,
+  onBatchAddWords,
   onStartReview,
 }: LookupWorkspaceProps) {
   const [searchInput, setSearchInput] = useState('');
+  const [lookupTab, setLookupTab] = useState<'text' | 'photo'>('text');
 
   const dueCount = deck.filter((c) => isCardDue(c)).length;
   const masteredCount = deck.filter((c) => c.status === 'mastered').length;
@@ -57,56 +61,98 @@ export function LookupWorkspace({
     <div className="space-y-8">
       {/* Hero Search Section */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 md:p-8 shadow-xs">
-        <div className="max-w-3xl">
-          <p className="text-xs font-medium text-slate-500 mb-2">
-            高中英文 7000 單字分級 · AI 語境例句解析 · SM-2 記憶曲線排程
-          </p>
-          <h1 className="font-display-serif text-2xl md:text-3xl font-bold text-slate-900 tracking-tight text-balance">
-            把每一個查過的單字，真正轉化為考場上的長期記憶
-          </h1>
-          <p className="mt-2 text-sm md:text-base text-slate-600 leading-relaxed">
-            輸入英文單字或中文詞意，由 AI 整理學測大考釋義、字根記憶法與例句，並一鍵加入間隔重複單字卡。
-          </p>
-        </div>
-
-        <form onSubmit={handleSubmit} className="mt-6 flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="輸入英文單字或中文，例如：procrastinate、sustainable、同理心..."
-              aria-label="查詢英文單字或中文詞意"
-              className="w-full h-11 pl-10 pr-4 text-sm text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-sky-700 focus:ring-2 focus:ring-sky-700/15 transition-colors"
-            />
+        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+          <div className="max-w-3xl">
+            <p className="text-xs font-medium text-slate-500 mb-2">
+              高中英文 7000 單字分級 · AI 語境例句解析 · 拍照辨識生字 · SM-2 記憶曲線排程
+            </p>
+            <h1 className="font-display-serif text-2xl md:text-3xl font-bold text-slate-900 tracking-tight text-balance">
+              把每一個查過的單字，真正轉化為考場上的長期記憶
+            </h1>
+            <p className="mt-2 text-sm md:text-base text-slate-600 leading-relaxed">
+              輸入單字、或直接拍攝英文課本與考卷，由 AI 整理學測大考釋義、字根記憶法與例句，並一鍵加入間隔重複單字卡。
+            </p>
           </div>
-          <button
-            type="submit"
-            disabled={isLoading || !searchInput.trim()}
-            className="inline-flex items-center justify-center gap-2 h-11 px-5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>{isLoading ? 'AI 解析中...' : 'AI 查詢解析'}</span>
-          </button>
-        </form>
 
-        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-slate-500">
-          <span className="font-medium text-slate-500">試試查詢：</span>
-          {QUICK_SAMPLE_QUERIES.map((q) => (
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start shrink-0">
             <button
-              key={q}
               type="button"
-              onClick={() => {
-                setSearchInput(q);
-                onLookupWord(q);
-              }}
-              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0"
+              onClick={() => setLookupTab('text')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                lookupTab === 'text'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              {q}
+              <Search className="w-3.5 h-3.5" />
+              <span>文字查字</span>
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setLookupTab('photo')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                lookupTab === 'photo'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>拍照偵測單字</span>
+            </button>
+          </div>
         </div>
+
+        {lookupTab === 'text' ? (
+          <>
+            <form onSubmit={handleSubmit} className="mt-6 flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="輸入英文單字或中文，例如：procrastinate、sustainable、同理心..."
+                  aria-label="查詢英文單字或中文詞意"
+                  className="w-full h-11 pl-10 pr-4 text-sm text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-sky-700 focus:ring-2 focus:ring-sky-700/15 transition-colors"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isLoading || !searchInput.trim()}
+                className="inline-flex items-center justify-center gap-2 h-11 px-5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>{isLoading ? 'AI 解析中...' : 'AI 查詢解析'}</span>
+              </button>
+            </form>
+
+            <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-slate-500">
+              <span className="font-medium text-slate-500">試試查詢：</span>
+              {QUICK_SAMPLE_QUERIES.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => {
+                    setSearchInput(q);
+                    onLookupWord(q);
+                  }}
+                  className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <PhotoVocabScanner
+            deck={deck}
+            onInspectWord={(word) => {
+              setSearchInput(word);
+              onLookupWord(word);
+            }}
+            onBatchAddWords={onBatchAddWords}
+          />
+        )}
       </section>
 
       {/* Main Two-Column Study Stage */}

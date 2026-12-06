@@ -1,4 +1,4 @@
-import { CheckCircle2, Eye, HelpCircle, RotateCcw, Volume2 } from 'lucide-react';
+import { CheckCircle2, Eye, Headphones, HelpCircle, RotateCcw, Volume2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { ReviewRating, SrsCard } from '../types/vocabulary';
 import { speakEnglish } from '../utils/speech';
@@ -11,7 +11,7 @@ interface SrsReviewWorkspaceProps {
   onBackToLookup: () => void;
 }
 
-type ReviewMode = 'flashcard' | 'cloze';
+type ReviewMode = 'flashcard' | 'cloze' | 'dictation';
 
 function maskWordInSentence(sentence: string, word: string): string {
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -31,6 +31,7 @@ export function SrsReviewWorkspace({
   const [showHint, setShowHint] = useState(false);
   const [clozeInput, setClozeInput] = useState('');
   const [clozeChecked, setClozeChecked] = useState<'idle' | 'correct' | 'wrong'>('idle');
+  const [showDictationMeaning, setShowDictationMeaning] = useState(false);
   const [sessionReviewedCount, setSessionReviewedCount] = useState(0);
   const [earlyReviewedIds, setEarlyReviewedIds] = useState<string[]>([]);
   const [noteDraft, setNoteDraft] = useState('');
@@ -53,6 +54,7 @@ export function SrsReviewWorkspace({
   useEffect(() => {
     setIsRevealed(false);
     setShowHint(false);
+    setShowDictationMeaning(false);
     setClozeInput('');
     setClozeChecked('idle');
     setNoteDraft(currentCard?.personalNote ?? '');
@@ -68,6 +70,7 @@ export function SrsReviewWorkspace({
       setSessionReviewedCount((c) => c + 1);
       setIsRevealed(false);
       setShowHint(false);
+      setShowDictationMeaning(false);
       setClozeInput('');
       setClozeChecked('idle');
     },
@@ -89,7 +92,12 @@ export function SrsReviewWorkspace({
           setIsRevealed(true);
         }
       } else if (e.key === 'r' || e.key === 'R') {
-        speakEnglish(currentCard.entry.word, 'US');
+        const sentence = currentCard.entry.examples[0]?.english;
+        if (mode === 'dictation' && sentence) {
+          speakEnglish(sentence, 'US', 0.96);
+        } else {
+          speakEnglish(currentCard.entry.word, 'US');
+        }
       } else if (isRevealed) {
         if (e.key === '1') handleRate(1);
         if (e.key === '2') handleRate(2);
@@ -99,7 +107,7 @@ export function SrsReviewWorkspace({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentCard, handleRate, isRevealed]);
+  }, [currentCard, handleRate, isRevealed, mode]);
 
   function handleClozeSubmit(e: FormEvent) {
     e.preventDefault();
@@ -199,7 +207,7 @@ export function SrsReviewWorkspace({
         </div>
 
         {/* Mode Segmented Control */}
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
           <button
             type="button"
             onClick={() => setMode('flashcard')}
@@ -221,6 +229,18 @@ export function SrsReviewWorkspace({
             }`}
           >
             克漏字拼寫模式
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('dictation')}
+            className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              mode === 'dictation'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Headphones className="w-3.5 h-3.5" />
+            <span>例句聽寫模式</span>
           </button>
         </div>
       </div>
@@ -287,7 +307,7 @@ export function SrsReviewWorkspace({
               </div>
             ) : null}
           </div>
-        ) : (
+        ) : mode === 'cloze' ? (
           <div className="py-3 space-y-5">
             <div className="space-y-2">
               <div className="text-xs font-semibold text-slate-500">
@@ -334,6 +354,116 @@ export function SrsReviewWorkspace({
                 ) : (
                   <span>
                     你的作答：「{clozeInput || '未輸入'}」 · 正確拼寫為：
+                    <strong className="ml-1 font-bold">{currentCard.entry.word}</strong>
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="py-3 space-y-5">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-slate-500">
+                  英聽與拼寫訓練 · 先聽例句語音，再拼出目標單字
+                </div>
+                <p className="text-sm text-slate-600">
+                  預設隱藏英文句子以訓練聽力辨識（詞性提示：{currentCard.entry.definitions[0]?.partOfSpeech} · 共{' '}
+                  <span className="font-mono-tabular">{currentCard.entry.word.length}</span> 字母）
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    speakEnglish(
+                      primaryExample?.english || currentCard.entry.word,
+                      'US',
+                      0.96
+                    )
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Volume2 className="w-4 h-4" />
+                  <span>播放例句（正常語速 1.0x）</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    speakEnglish(
+                      primaryExample?.english || currentCard.entry.word,
+                      'US',
+                      0.78
+                    )
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Headphones className="w-4 h-4 text-sky-700" />
+                  <span>慢速精聽（0.80x）</span>
+                </button>
+              </div>
+
+              {!isRevealed ? (
+                <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setShowDictationMeaning((v) => !v)}
+                    className="text-slate-600 hover:text-sky-700 font-medium underline"
+                  >
+                    {showDictationMeaning ? '隱藏中文翻譯' : '顯示例句中文提示'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHint((v) => !v)}
+                    className="text-slate-600 hover:text-sky-700 font-medium underline"
+                  >
+                    {showHint ? '隱藏遮罩句型' : '顯示挖空句子提示'}
+                  </button>
+                </div>
+              ) : null}
+
+              {!isRevealed && showDictationMeaning && primaryExample ? (
+                <p className="text-sm text-slate-700 pt-1">中文線索：{primaryExample.chinese}</p>
+              ) : null}
+              {!isRevealed && showHint && primaryExample ? (
+                <p className="text-sm text-slate-800 font-medium pt-1">
+                  句型：{maskWordInSentence(primaryExample.english, currentCard.entry.word)}
+                </p>
+              ) : null}
+            </div>
+
+            {!isRevealed ? (
+              <form onSubmit={handleClozeSubmit} className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="text"
+                  value={clozeInput}
+                  onChange={(e) => setClozeInput(e.target.value)}
+                  placeholder={`聽音輸入拼寫（開頭字母：${currentCard.entry.word[0]}）`}
+                  autoFocus
+                  className="flex-1 h-11 px-4 text-sm font-mono-tabular text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-sky-700"
+                />
+                <button
+                  type="submit"
+                  className="h-11 px-5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  檢查拼寫
+                </button>
+              </form>
+            ) : (
+              <div
+                className={`p-3.5 rounded-lg border text-sm font-medium ${
+                  clozeChecked === 'correct'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                {clozeChecked === 'correct' ? (
+                  <span>聽寫拼字完全正確：{currentCard.entry.word}</span>
+                ) : (
+                  <span>
+                    你的聽寫作答：「{clozeInput || '未輸入'}」 · 正確單字為：
                     <strong className="ml-1 font-bold">{currentCard.entry.word}</strong>
                   </span>
                 )}

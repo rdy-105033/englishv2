@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ClozeQuizWorkspace } from './components/ClozeQuizWorkspace';
 import { LookupWorkspace } from './components/LookupWorkspace';
 import { SrsReviewWorkspace } from './components/SrsReviewWorkspace';
 import { WordbookWorkspace } from './components/WordbookWorkspace';
@@ -19,7 +20,7 @@ import {
   saveStudyStats,
 } from './utils/storage';
 
-type ActiveTab = 'lookup' | 'review' | 'wordbook';
+type ActiveTab = 'lookup' | 'review' | 'quiz' | 'wordbook';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
@@ -160,6 +161,121 @@ export default function App() {
     saveDeck(nextDeck);
   }
 
+  function handleAddVocabPack(entries: DictionaryEntry[]): number {
+    const existingIds = new Set(deck.map((c) => c.id.toLowerCase()));
+    const additions = entries
+      .filter((entry) => !existingIds.has(entry.word.trim().toLowerCase()))
+      .map((entry) => createSrsCardFromEntry(entry));
+
+    if (additions.length === 0) return 0;
+
+    const nextDeck = [...additions, ...deck];
+    setDeck(nextDeck);
+    saveDeck(nextDeck);
+
+    const nextCache = { ...lookupCache };
+    for (const entry of entries) {
+      nextCache[entry.word.trim().toLowerCase()] = entry;
+    }
+    setLookupCache(nextCache);
+    saveLookupCache(nextCache);
+
+    return additions.length;
+  }
+
+  async function handleBatchAddWords(
+    words: string[]
+  ): Promise<{ addedCount: number; failedWords: string[] }> {
+    const existingIds = new Set(deck.map((c) => c.id.toLowerCase()));
+    const targets = words
+      .map((w) => w.trim())
+      .filter((w) => w.length > 0 && !existingIds.has(w.toLowerCase()));
+
+    if (targets.length === 0) {
+      return { addedCount: 0, failedWords: [] };
+    }
+
+    const newEntries: DictionaryEntry[] = [];
+    const failedWords: string[] = [];
+    const nextCache = { ...lookupCache };
+
+    // Process in small batches of 3 to avoid saturating API rate limits
+    for (let i = 0; i < targets.length; i += 3) {
+      const chunk = targets.slice(i, i + 3);
+      const settled = await Promise.all(
+        chunk.map(async (word) => {
+          const key = word.toLowerCase();
+          if (nextCache[key]) {
+            return { word, entry: nextCache[key] };
+          }
+          try {
+            const response = await fetch('/api/lookup', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query: word }),
+            });
+            const payload = (await response.json()) as { entry?: DictionaryEntry };
+            if (!response.ok || !payload.entry) {
+              return { word, entry: null };
+            }
+            return { word, entry: payload.entry };
+          } catch {
+            return { word, entry: null };
+          }
+        })
+      );
+
+      for (const item of settled) {
+        if (item.entry) {
+          newEntries.push(item.entry);
+          nextCache[item.word.toLowerCase()] = item.entry;
+          nextCache[item.entry.word.trim().toLowerCase()] = item.entry;
+        } else {
+          failedWords.push(item.word);
+        }
+      }
+    }
+
+    if (newEntries.length > 0) {
+      setLookupCache(nextCache);
+      saveLookupCache(nextCache);
+
+      const currentIds = new Set(deck.map((c) => c.id.toLowerCase()));
+      const additions: SrsCard[] = [];
+      for (const entry of newEntries) {
+        const id = entry.word.trim().toLowerCase();
+        if (!currentIds.has(id)) {
+          currentIds.add(id);
+          additions.push(createSrsCardFromEntry(entry));
+        }
+      }
+      if (additions.length > 0) {
+        const nextDeck = [...additions, ...deck];
+        setDeck(nextDeck);
+        saveDeck(nextDeck);
+      }
+    }
+
+    return { addedCount: newEntries.length, failedWords };
+  }
+
+  function handleApplyQuizPenalty(wrongWords: string[]) {
+    const wrongSet = new Set(wrongWords.map((w) => w.trim().toLowerCase()));
+    const now = Date.now();
+    let changed = false;
+    const nextDeck = deck.map((card) => {
+      if (wrongSet.has(card.id.toLowerCase())) {
+        changed = true;
+        return applySm2Review(card, 1, now);
+      }
+      return card;
+    });
+    if (changed) {
+      setDeck(nextDeck);
+      saveDeck(nextDeck);
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Top Navigation Bar: Strict 3-Zone Contract */}
@@ -203,6 +319,17 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('quiz')}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                activeTab === 'quiz'
+                  ? 'text-slate-900 border-sky-700 font-semibold'
+                  : 'border-transparent hover:text-slate-900'
+              }`}
+            >
+              文意測驗
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('wordbook')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                 activeTab === 'wordbook'
@@ -235,6 +362,7 @@ export default function App() {
             [
               { id: 'lookup', label: 'AI 查單字' },
               { id: 'review', label: '間隔複習' },
+              { id: 'quiz', label: '文意測驗' },
               { id: 'wordbook', label: '單字庫' },
             ] as const
           ).map((item) => (
@@ -267,6 +395,7 @@ export default function App() {
             todayReviewCount={stats.todayReviewCount}
             onLookupWord={handleLookupWord}
             onAddToDeck={handleAddToDeck}
+            onBatchAddWords={handleBatchAddWords}
             onStartReview={() => setActiveTab('review')}
           />
         ) : activeTab === 'review' ? (
@@ -275,6 +404,12 @@ export default function App() {
             onRateCard={handleRateCard}
             onUpdateNote={handleUpdateNote}
             onBackToLookup={() => setActiveTab('lookup')}
+          />
+        ) : activeTab === 'quiz' ? (
+          <ClozeQuizWorkspace
+            deck={deck}
+            onApplyQuizPenalty={handleApplyQuizPenalty}
+            onGoToReview={() => setActiveTab('review')}
           />
         ) : (
           <WordbookWorkspace
@@ -288,6 +423,7 @@ export default function App() {
             onUpdateNote={handleUpdateNote}
             onImportDeck={handleImportDeck}
             onRestoreStarterPack={handleRestoreStarterPack}
+            onAddVocabPack={handleAddVocabPack}
           />
         )}
       </main>
