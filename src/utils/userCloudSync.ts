@@ -517,9 +517,36 @@ export function subscribeToCloudSync(
   };
 }
 
+const ensuredProfileUids = new Set<string>();
+
+async function ensureUserProfileExists(uid: string): Promise<void> {
+  if (ensuredProfileUids.has(uid)) return;
+  const userRef = doc(db, USERS_COLLECTION, uid);
+  const userPath = `${USERS_COLLECTION}/${uid}`;
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        ownerId: uid,
+        totalReviews: 0,
+        streakDays: 0,
+        lastStudyDate: '',
+        todayReviewCount: 0,
+        todayDate: getLocalDateString(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    ensuredProfileUids.add(uid);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
 export async function cloudCreateCard(uid: string, card: SrsCard): Promise<void> {
   const docId = toSafeWordKey(card.id);
   if (!docId) return;
+  await ensureUserProfileExists(uid);
   const path = `${USERS_COLLECTION}/${uid}/${CARDS_SUBCOLLECTION}/${docId}`;
   try {
     await setDoc(doc(db, USERS_COLLECTION, uid, CARDS_SUBCOLLECTION, docId), buildCreateCardPayload(card, uid));
@@ -530,6 +557,7 @@ export async function cloudCreateCard(uid: string, card: SrsCard): Promise<void>
 
 export async function cloudCreateCardsBatch(uid: string, cards: SrsCard[]): Promise<void> {
   if (cards.length === 0) return;
+  await ensureUserProfileExists(uid);
   const cardsPath = `${USERS_COLLECTION}/${uid}/${CARDS_SUBCOLLECTION}`;
   for (let i = 0; i < cards.length; i += 400) {
     const chunk = cards.slice(i, i + 400);
