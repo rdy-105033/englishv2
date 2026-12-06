@@ -1,10 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ClozeQuizWorkspace } from './components/ClozeQuizWorkspace';
+import type { LookupSourceType } from './components/DictionaryEntryView';
 import { LookupWorkspace } from './components/LookupWorkspace';
 import { SrsReviewWorkspace } from './components/SrsReviewWorkspace';
 import { WordbookWorkspace } from './components/WordbookWorkspace';
+import { findOfflineDictionaryEntry } from './data/offlineDictionary';
 import { STARTER_VOCABULARY } from './data/starterVocabulary';
 import type { DictionaryEntry, ReviewRating, SrsCard, StudyStats } from './types/vocabulary';
+import { loadAllFromIndexedCache, saveEntriesToIndexedCache } from './utils/indexedCache';
+import {
+  getSharedDictionaryEntriesBatch,
+  getSharedDictionaryEntry,
+  saveSharedDictionaryEntry,
+} from './utils/sharedCache';
 import {
   applySm2Review,
   createSrsCardFromEntry,
@@ -30,11 +38,147 @@ export default function App() {
     loadLookupCache()
   );
   const [currentEntry, setCurrentEntry] = useState<DictionaryEntry>(STARTER_VOCABULARY[0]);
+  const [streamingEntry, setStreamingEntry] = useState<Partial<DictionaryEntry> | null>(null);
+  const [lookupSource, setLookupSource] = useState<LookupSourceType | null>('offline');
   const [recentWords, setRecentWords] = useState<string[]>([]);
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
 
+  const activeRequestIdRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
   const dueCount = deck.filter((c) => isCardDue(c)).length;
+
+  // Hydrate high-capacity IndexedDB cache (up to 5,000 entries) on startup
+  useEffect(() => {
+    let cancelled = false;
+    void loadAllFromIndexedCache().then((idbMap) => {
+      if (cancelled || Object.keys(idbMap).length === 0) return;
+      setLookupCache((prev) => ({ ...idbMap, ...prev }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function commitCachedEntry(
+    entry: DictionaryEntry,
+    rawQuery: string,
+    source: LookupSourceType
+  ) {
+    const normalizedQuery = rawQuery.trim().toLowerCase();
+    const canonicalKey = entry.word.trim().toLowerCase();
+
+    setCurrentEntry(entry);
+    setStreamingEntry(null);
+    setLookupSource(source);
+
+    setLookupCache((prev) => {
+      const updated = {
+        ...prev,
+        [normalizedQuery]: entry,
+        [canonicalKey]: entry,
+      };
+      saveLookupCache(updated);
+      return updated;
+    });
+
+    void saveEntriesToIndexedCache([
+      { key: normalizedQuery, entry },
+      { key: canonicalKey, entry },
+    ]);
+
+    setRecentWords((prev) => {
+      const next = [entry.word, ...prev.filter((w) => w.toLowerCase() !== canonicalKey)];
+      return next.slice(0, 8);
+    });
+
+    setDeck((prevDeck) => {
+      if (!prevDeck.some((c) => c.id === canonicalKey)) return prevDeck;
+      const nextDeck = prevDeck.map((c) => (c.id === canonicalKey ? { ...c, entry } : c));
+      saveDeck(nextDeck);
+      return nextDeck;
+    });
+  }
+
+  async function runStreamingLookup(
+    trimmedQuery: string,
+    forceRefresh: boolean,
+    signal: AbortSignal,
+    requestId: number
+  ): Promise<DictionaryEntry> {
+    const response = await fetch('/api/lookup-stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: trimmedQuery, forceRefresh }),
+      signal,
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !response.body || !contentType.includes('text/event-stream')) {
+      const fallbackRes = await fetch('/api/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: trimmedQuery, forceRefresh }),
+        signal,
+      });
+      const payload = (await fallbackRes.json()) as { entry?: DictionaryEntry; error?: string };
+      if (!fallbackRes.ok || !payload.entry) {
+        throw new Error(payload.error || '查詢失敗，請稍後再試。');
+      }
+      return payload.entry;
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let completedEntry: DictionaryEntry | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (requestId !== activeRequestIdRef.current) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop() ?? '';
+
+      for (const block of blocks) {
+        const lines = block.split('\n');
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) continue;
+        const dataStr = dataLines.join('\n');
+        const parsedData = JSON.parse(dataStr) as {
+          partial?: Partial<DictionaryEntry>;
+          entry?: DictionaryEntry;
+          error?: string;
+        };
+
+        if (eventName === 'partial' && parsedData.partial) {
+          setStreamingEntry(parsedData.partial);
+        } else if (eventName === 'complete' && parsedData.entry) {
+          completedEntry = parsedData.entry;
+        } else if (eventName === 'error') {
+          throw new Error(parsedData.error || '查詢失敗，請稍後再試。');
+        }
+      }
+    }
+
+    if (!completedEntry) {
+      throw new Error('AI 未完整回傳查詢結果，請稍後再試。');
+    }
+    return completedEntry;
+  }
 
   async function handleLookupWord(rawQuery: string, forceRefresh = false) {
     const trimmed = rawQuery.trim();
@@ -42,56 +186,66 @@ export default function App() {
 
     const normalized = trimmed.toLowerCase();
     setLookupError(null);
-
-    if (!forceRefresh && lookupCache[normalized]) {
-      const cached = lookupCache[normalized];
-      setCurrentEntry(cached);
-      setActiveTab('lookup');
-      return;
-    }
-
-    setIsLookingUp(true);
     setActiveTab('lookup');
 
+    // Layer 1: Static Offline Core Dictionary (0ms)
+    if (!forceRefresh) {
+      const offlineHit = findOfflineDictionaryEntry(trimmed);
+      if (offlineHit) {
+        abortControllerRef.current?.abort();
+        activeRequestIdRef.current++;
+        setIsLookingUp(false);
+        commitCachedEntry(offlineHit, trimmed, 'offline');
+        return;
+      }
+
+      // Layer 2: Local IndexedDB / localStorage Cache (0ms)
+      if (lookupCache[normalized]) {
+        abortControllerRef.current?.abort();
+        activeRequestIdRef.current++;
+        setIsLookingUp(false);
+        commitCachedEntry(lookupCache[normalized], trimmed, 'local');
+        return;
+      }
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestId = ++activeRequestIdRef.current;
+
+    setStreamingEntry(null);
+    setIsLookingUp(true);
+
     try {
-      const response = await fetch('/api/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: trimmed, forceRefresh }),
-      });
-
-      const payload = (await response.json()) as { entry?: DictionaryEntry; error?: string };
-      if (!response.ok || !payload.entry) {
-        throw new Error(payload.error || '查詢失敗，請稍後再試。');
+      // Layer 3: Site-Wide Shared Firestore Cache
+      if (!forceRefresh) {
+        const sharedHit = await getSharedDictionaryEntry(trimmed);
+        if (requestId !== activeRequestIdRef.current) return;
+        if (sharedHit) {
+          commitCachedEntry(sharedHit, trimmed, 'shared');
+          setIsLookingUp(false);
+          return;
+        }
       }
 
-      const entry = payload.entry;
-      setCurrentEntry(entry);
+      // Layer 4: Real-Time Two-Stage Streaming AI Lookup
+      const entry = await runStreamingLookup(trimmed, forceRefresh, controller.signal, requestId);
+      if (requestId !== activeRequestIdRef.current) return;
 
-      const updatedCache = {
-        ...lookupCache,
-        [normalized]: entry,
-        [entry.word.trim().toLowerCase()]: entry,
-      };
-      setLookupCache(updatedCache);
-      saveLookupCache(updatedCache);
-
-      setRecentWords((prev) => {
-        const next = [entry.word, ...prev.filter((w) => w.toLowerCase() !== entry.word.toLowerCase())];
-        return next.slice(0, 8);
-      });
-
-      // Also refresh entry inside deck if already saved
-      const cardId = entry.word.trim().toLowerCase();
-      if (deck.some((c) => c.id === cardId)) {
-        const nextDeck = deck.map((c) => (c.id === cardId ? { ...c, entry } : c));
-        setDeck(nextDeck);
-        saveDeck(nextDeck);
-      }
+      commitCachedEntry(entry, trimmed, 'ai');
+      void saveSharedDictionaryEntry(entry, trimmed, forceRefresh);
     } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+      if (requestId !== activeRequestIdRef.current) return;
+      setStreamingEntry(null);
       setLookupError(error instanceof Error ? error.message : '無法完成 AI 單字查詢，請稍後再試。');
     } finally {
-      setIsLookingUp(false);
+      if (requestId === activeRequestIdRef.current) {
+        setIsLookingUp(false);
+      }
     }
   }
 
@@ -175,42 +329,71 @@ export default function App() {
 
     const newEntries: DictionaryEntry[] = [];
     const failedWords: string[] = [];
-    const nextCache = { ...lookupCache };
+    const nextCache: Record<string, DictionaryEntry> = { ...lookupCache };
+    const idbItems: Array<{ key: string; entry: DictionaryEntry }> = [];
+    const pendingSharedLookup: string[] = [];
 
-    // Process in small batches of 3 to avoid saturating API rate limits
-    for (let i = 0; i < targets.length; i += 3) {
-      const chunk = targets.slice(i, i + 3);
-      const settled = await Promise.all(
-        chunk.map(async (word) => {
-          const key = word.toLowerCase();
-          if (nextCache[key]) {
-            return { word, entry: nextCache[key] };
-          }
-          try {
-            const response = await fetch('/api/lookup', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ query: word }),
-            });
-            const payload = (await response.json()) as { entry?: DictionaryEntry };
-            if (!response.ok || !payload.entry) {
-              return { word, entry: null };
-            }
-            return { word, entry: payload.entry };
-          } catch {
-            return { word, entry: null };
-          }
-        })
-      );
+    // 1. Resolve offline & local cache hits instantly (0ms)
+    for (const word of targets) {
+      const key = word.toLowerCase();
+      const offlineHit = findOfflineDictionaryEntry(word);
+      const hit = offlineHit ?? nextCache[key];
+      if (hit) {
+        newEntries.push(hit);
+        nextCache[key] = hit;
+        nextCache[hit.word.trim().toLowerCase()] = hit;
+      } else {
+        pendingSharedLookup.push(word);
+      }
+    }
 
-      for (const item of settled) {
-        if (item.entry) {
-          newEntries.push(item.entry);
-          nextCache[item.word.toLowerCase()] = item.entry;
-          nextCache[item.entry.word.trim().toLowerCase()] = item.entry;
+    // 2. Check Firestore site-wide shared cache for remaining words
+    let pendingAiWords: string[] = [];
+    if (pendingSharedLookup.length > 0) {
+      const sharedHits = await getSharedDictionaryEntriesBatch(pendingSharedLookup);
+      for (const word of pendingSharedLookup) {
+        const hit = sharedHits[word.toLowerCase()];
+        if (hit) {
+          newEntries.push(hit);
+          nextCache[word.toLowerCase()] = hit;
+          nextCache[hit.word.trim().toLowerCase()] = hit;
+          idbItems.push({ key: word.toLowerCase(), entry: hit });
+          idbItems.push({ key: hit.word.trim().toLowerCase(), entry: hit });
         } else {
-          failedWords.push(item.word);
+          pendingAiWords.push(word);
         }
+      }
+    }
+
+    // 3. Merge remaining uncached words into compact batch API requests (up to 8 words per Gemini call)
+    for (let i = 0; i < pendingAiWords.length; i += 8) {
+      const chunk = pendingAiWords.slice(i, i + 8);
+      try {
+        const response = await fetch('/api/lookup-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ words: chunk }),
+        });
+        const payload = (await response.json()) as {
+          entries?: DictionaryEntry[];
+          failedWords?: string[];
+        };
+        if (response.ok && Array.isArray(payload.entries)) {
+          for (const entry of payload.entries) {
+            newEntries.push(entry);
+            const canonical = entry.word.trim().toLowerCase();
+            nextCache[canonical] = entry;
+            idbItems.push({ key: canonical, entry });
+            void saveSharedDictionaryEntry(entry);
+          }
+          if (Array.isArray(payload.failedWords)) {
+            failedWords.push(...payload.failedWords);
+          }
+        } else {
+          failedWords.push(...chunk);
+        }
+      } catch {
+        failedWords.push(...chunk);
       }
     }
 
@@ -220,6 +403,10 @@ export default function App() {
         saveLookupCache(merged);
         return merged;
       });
+
+      if (idbItems.length > 0) {
+        void saveEntriesToIndexedCache(idbItems);
+      }
 
       setDeck((prevDeck) => {
         const currentIds = new Set(prevDeck.map((c) => c.id.toLowerCase()));
@@ -369,6 +556,8 @@ export default function App() {
         {activeTab === 'lookup' ? (
           <LookupWorkspace
             currentEntry={currentEntry}
+            streamingEntry={streamingEntry}
+            lookupSource={lookupSource}
             isLoading={isLookingUp}
             errorMessage={lookupError}
             deck={deck}
@@ -398,6 +587,7 @@ export default function App() {
             deck={deck}
             onInspectInDictionary={(entry) => {
               setCurrentEntry(entry);
+              setLookupSource('local');
               setActiveTab('lookup');
             }}
             onLookupWord={(word) => handleLookupWord(word)}
@@ -415,7 +605,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white py-6">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
           <span>詞境 LexiAtlas · 高中英文學習與 SM-2 間隔重複記憶系統</span>
-          <span>學測核心詞彙 · AI 語境解析 · 個人化記憶排程</span>
+          <span>學測核心詞彙 · 離線字庫秒查 · 全站共用快取</span>
         </div>
       </footer>
     </div>

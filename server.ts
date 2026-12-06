@@ -2,7 +2,11 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { lookupWordWithAI } from './lib/dictionary-ai.ts';
+import {
+  batchLookupWordsWithAI,
+  lookupWordWithAI,
+  streamLookupWordWithAI,
+} from './lib/dictionary-ai.ts';
 import { generateClozeQuiz, scanImageVocabulary } from './lib/study-ai.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +35,50 @@ app.post('/api/lookup', async (req, res) => {
     const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     res.status(statusCode).json({
       error: err.message || '查詢單字時發生伺服器錯誤，請稍後再試。',
+    });
+  }
+});
+
+app.post('/api/lookup-stream', async (req, res) => {
+  const query = typeof req.body?.query === 'string' ? req.body.query : '';
+  const forceRefresh = req.body?.forceRefresh === true;
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  try {
+    const entry = await streamLookupWordWithAI(query, forceRefresh, (partial) => {
+      res.write(`event: partial\ndata: ${JSON.stringify({ partial })}\n\n`);
+    });
+    res.write(`event: complete\ndata: ${JSON.stringify({ entry })}\n\n`);
+  } catch (error) {
+    const err = error as Error & { statusCode?: number };
+    res.write(
+      `event: error\ndata: ${JSON.stringify({
+        error: err.message || '查詢單字時發生伺服器錯誤，請稍後再試。',
+        statusCode: err.statusCode ?? 500,
+      })}\n\n`
+    );
+  } finally {
+    res.end();
+  }
+});
+
+app.post('/api/lookup-batch', async (req, res) => {
+  try {
+    const words = Array.isArray(req.body?.words)
+      ? req.body.words.filter((w: unknown): w is string => typeof w === 'string')
+      : [];
+    const result = await batchLookupWordsWithAI(words);
+    res.json(result);
+  } catch (error) {
+    const err = error as Error & { statusCode?: number };
+    const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    res.status(statusCode).json({
+      error: err.message || '批次查詢單字時發生伺服器錯誤，請稍後再試。',
     });
   }
 });

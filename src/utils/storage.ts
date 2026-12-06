@@ -1,3 +1,4 @@
+import { getAllOfflineEntries } from '../data/offlineDictionary';
 import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { DictionaryEntry, SrsCard, StudyStats } from '../types/vocabulary';
 import { createSrsCardFromEntry, DAY_MS, getLocalDateString } from './srs';
@@ -104,7 +105,7 @@ export function loadLookupCache(): Record<string, DictionaryEntry> {
     return {};
   }
   const initial: Record<string, DictionaryEntry> = {};
-  for (const entry of STARTER_VOCABULARY) {
+  for (const entry of getAllOfflineEntries()) {
     initial[entry.word.toLowerCase()] = entry;
   }
   try {
@@ -124,9 +125,9 @@ export function saveLookupCache(cache: Record<string, DictionaryEntry>): void {
     return;
   }
   try {
-    const entries = Object.entries(cache).slice(-500);
+    const entries = Object.entries(cache).slice(-800);
     window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch {
-    // Ignore quota failures
+    // Ignore quota failures; IndexedDB holds full 5000-entry local cache
   }
 }

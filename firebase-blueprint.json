@@ -1,0 +1,141 @@
+{
+  "entities": {
+    "SharedDictionaryEntry": {
+      "title": "SharedDictionaryEntry",
+      "description": "Publicly readable AI-generated bilingual dictionary entry shared across all students for instant lookup cache.",
+      "type": "object",
+      "properties": {
+        "word": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "description": "Canonical English headword."
+        },
+        "phoneticUS": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "US IPA pronunciation."
+        },
+        "phoneticUK": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "UK IPA pronunciation."
+        },
+        "cefrLevel": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "CEFR level label."
+        },
+        "twHighSchoolLevel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Taiwan MOE 111 curriculum level label."
+        },
+        "coreSummaryZh": {
+          "type": "string",
+          "maxLength": 360,
+          "description": "Concise Traditional Chinese summary."
+        },
+        "definitions": {
+          "type": "array",
+          "description": "Part-of-speech definitions and collocations."
+        },
+        "examples": {
+          "type": "array",
+          "description": "Bilingual GSAT example sentences."
+        },
+        "memoryHook": {
+          "type": "object",
+          "properties": {
+            "rootsAndAffixes": {
+              "type": "string",
+              "maxLength": 240
+            },
+            "mnemonicZh": {
+              "type": "string",
+              "maxLength": 320
+            }
+          },
+          "required": ["rootsAndAffixes", "mnemonicZh"]
+        },
+        "wordFamily": {
+          "type": "array",
+          "description": "Related word family items."
+        },
+        "synonyms": {
+          "type": "array",
+          "description": "Synonyms list."
+        },
+        "confusables": {
+          "type": "array",
+          "description": "Confusable words comparison list."
+        },
+        "examTipZh": {
+          "type": "string",
+          "maxLength": 420,
+          "description": "GSAT exam focus tip in Traditional Chinese."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "word",
+        "phoneticUS",
+        "phoneticUK",
+        "cefrLevel",
+        "twHighSchoolLevel",
+        "coreSummaryZh",
+        "definitions",
+        "examples",
+        "memoryHook",
+        "wordFamily",
+        "synonyms",
+        "confusables",
+        "examTipZh",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedQueryAlias": {
+      "title": "SharedQueryAlias",
+      "description": "Maps a normalized search alias (e.g. Chinese term or inflected form) to a canonical shared dictionary document ID.",
+      "type": "object",
+      "properties": {
+        "wordKey": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "originalQuery": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["wordKey", "originalQuery", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/shared_dictionary/{wordKey}": {
+      "schema": { "$ref": "#/entities/SharedDictionaryEntry" },
+      "description": "Canonical shared dictionary entry cache keyed by sanitized lowercase wordKey."
+    },
+    "/shared_query_aliases/{aliasKey}": {
+      "schema": { "$ref": "#/entities/SharedQueryAlias" },
+      "description": "Query alias mapping from Chinese or inflected query keys to canonical wordKey."
+    }
+  }
+}

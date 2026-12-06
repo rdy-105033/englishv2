@@ -1,0 +1,100 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 80 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidMemoryHook(hook) {
+      return hook is map
+        && hook.keys().hasAll(['rootsAndAffixes', 'mnemonicZh'])
+        && hook.keys().hasOnly(['rootsAndAffixes', 'mnemonicZh'])
+        && hook.rootsAndAffixes is string && hook.rootsAndAffixes.size() <= 240
+        && hook.mnemonicZh is string && hook.mnemonicZh.size() <= 320;
+    }
+
+    function isValidSharedEntry(data) {
+      return data.keys().hasAll([
+        'word', 'phoneticUS', 'phoneticUK', 'cefrLevel', 'twHighSchoolLevel',
+        'coreSummaryZh', 'definitions', 'examples', 'memoryHook',
+        'wordFamily', 'synonyms', 'confusables', 'examTipZh', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'word', 'phoneticUS', 'phoneticUK', 'cefrLevel', 'twHighSchoolLevel',
+        'coreSummaryZh', 'definitions', 'examples', 'memoryHook',
+        'wordFamily', 'synonyms', 'confusables', 'examTipZh', 'createdAt', 'updatedAt'
+      ])
+      && data.word is string && data.word.size() >= 1 && data.word.size() <= 80
+      && data.phoneticUS is string && data.phoneticUS.size() <= 80
+      && data.phoneticUK is string && data.phoneticUK.size() <= 80
+      && data.cefrLevel is string && data.cefrLevel.size() <= 16
+      && data.twHighSchoolLevel is string && data.twHighSchoolLevel.size() <= 80
+      && data.coreSummaryZh is string && data.coreSummaryZh.size() >= 1 && data.coreSummaryZh.size() <= 360
+      && data.definitions is list && data.definitions.size() >= 1 && data.definitions.size() <= 6
+      && data.definitions[0] is map
+      && data.examples is list && data.examples.size() <= 4
+      && (data.examples.size() == 0 || data.examples[0] is map)
+      && isValidMemoryHook(data.memoryHook)
+      && data.wordFamily is list && data.wordFamily.size() <= 8
+      && (data.wordFamily.size() == 0 || data.wordFamily[0] is map)
+      && data.synonyms is list && data.synonyms.size() <= 8
+      && (data.synonyms.size() == 0 || data.synonyms[0] is string)
+      && data.confusables is list && data.confusables.size() <= 5
+      && (data.confusables.size() == 0 || data.confusables[0] is map)
+      && data.examTipZh is string && data.examTipZh.size() <= 420
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidQueryAlias(data) {
+      return data.keys().hasAll(['wordKey', 'originalQuery', 'createdAt'])
+        && data.keys().hasOnly(['wordKey', 'originalQuery', 'createdAt'])
+        && isValidId(data.wordKey)
+        && data.originalQuery is string && data.originalQuery.size() >= 1 && data.originalQuery.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    match /shared_dictionary/{wordKey} {
+      allow get: if isValidId(wordKey);
+      allow list: if false;
+      allow create: if isValidId(wordKey)
+        && isValidSharedEntry(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(wordKey)
+        && isValidSharedEntry(incoming())
+        && incoming().word == existing().word
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phoneticUS', 'phoneticUK', 'cefrLevel', 'twHighSchoolLevel',
+          'coreSummaryZh', 'definitions', 'examples', 'memoryHook',
+          'wordFamily', 'synonyms', 'confusables', 'examTipZh', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /shared_query_aliases/{aliasKey} {
+      allow get: if isValidId(aliasKey);
+      allow list: if false;
+      allow create: if isValidId(aliasKey)
+        && isValidQueryAlias(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/shared_dictionary/$(incoming().wordKey));
+      allow update, delete: if false;
+    }
+  }
+}

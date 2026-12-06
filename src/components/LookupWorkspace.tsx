@@ -4,11 +4,13 @@ import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { isCeecEntryInDeck, searchCeecAutocomplete, type CeecVocabEntry } from '../utils/ceecIndex';
 import { getStatusLabelZh, isCardDue } from '../utils/srs';
-import { DictionaryEntryView } from './DictionaryEntryView';
+import { DictionaryEntryView, type LookupSourceType } from './DictionaryEntryView';
 import { PhotoVocabScanner } from './PhotoVocabScanner';
 
 interface LookupWorkspaceProps {
   currentEntry: DictionaryEntry;
+  streamingEntry?: Partial<DictionaryEntry> | null;
+  lookupSource?: LookupSourceType | null;
   isLoading: boolean;
   errorMessage: string | null;
   deck: SrsCard[];
@@ -32,6 +34,8 @@ const QUICK_SAMPLE_QUERIES = [
 
 export function LookupWorkspace({
   currentEntry,
+  streamingEntry = null,
+  lookupSource = null,
   isLoading,
   errorMessage,
   deck,
@@ -268,7 +272,7 @@ export function LookupWorkspace({
             </div>
           ) : null}
 
-          {isLoading ? (
+          {isLoading && !(streamingEntry && streamingEntry.word) ? (
             <div
               aria-busy="true"
               className="bg-white border border-slate-200 rounded-xl p-8 space-y-6 animate-pulse"
@@ -290,14 +294,20 @@ export function LookupWorkspace({
             </div>
           ) : (
             <DictionaryEntryView
-              entry={currentEntry}
-              savedCard={savedCardForCurrent}
+              entry={
+                isLoading && streamingEntry && streamingEntry.word
+                  ? (streamingEntry as Partial<DictionaryEntry> & { word: string })
+                  : currentEntry
+              }
+              savedCard={isLoading ? undefined : savedCardForCurrent}
               onAddToDeck={onAddToDeck}
               onLookupWord={(w, force) => {
                 setSearchInput(w);
                 onLookupWord(w, force);
               }}
               isRefreshing={isLoading}
+              isStreaming={Boolean(isLoading && streamingEntry && streamingEntry.word)}
+              lookupSource={lookupSource}
             />
           )}
         </div>

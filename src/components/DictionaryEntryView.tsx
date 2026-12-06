@@ -3,12 +3,16 @@ import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { speakEnglish } from '../utils/speech';
 import { formatDueRelative, getStatusLabelZh } from '../utils/srs';
 
+export type LookupSourceType = 'offline' | 'local' | 'shared' | 'ai';
+
 interface DictionaryEntryViewProps {
-  entry: DictionaryEntry;
+  entry: Partial<DictionaryEntry> & { word: string };
   savedCard?: SrsCard;
   onAddToDeck: (entry: DictionaryEntry) => void;
   onLookupWord: (word: string, forceRefresh?: boolean) => void;
   isRefreshing?: boolean;
+  isStreaming?: boolean;
+  lookupSource?: LookupSourceType | null;
 }
 
 function highlightTargetWord(sentence: string, word: string) {
@@ -27,22 +31,62 @@ function highlightTargetWord(sentence: string, word: string) {
   );
 }
 
+function getSourceLabelText(source?: LookupSourceType | null, isStreaming?: boolean): string | null {
+  if (isStreaming) return '串流解析中';
+  switch (source) {
+    case 'offline':
+      return '離線常用字庫 · 0ms';
+    case 'local':
+      return '本機快取 · 0ms';
+    case 'shared':
+      return '全站共用快取';
+    case 'ai':
+      return 'AI 即時解析';
+    default:
+      return null;
+  }
+}
+
 export function DictionaryEntryView({
   entry,
   savedCard,
   onAddToDeck,
   onLookupWord,
   isRefreshing = false,
+  isStreaming = false,
+  lookupSource = null,
 }: DictionaryEntryViewProps) {
+  const definitions = Array.isArray(entry.definitions) ? entry.definitions : [];
+  const examples = Array.isArray(entry.examples) ? entry.examples : [];
+  const wordFamily = Array.isArray(entry.wordFamily) ? entry.wordFamily : [];
+  const synonyms = Array.isArray(entry.synonyms) ? entry.synonyms : [];
+  const confusables = Array.isArray(entry.confusables) ? entry.confusables : [];
+  const isCompleteEntry =
+    !isStreaming &&
+    Boolean(entry.word && entry.coreSummaryZh && definitions.length > 0 && entry.memoryHook);
+  const sourceLabel = getSourceLabelText(lookupSource, isStreaming);
+
   return (
     <article className="bg-white border border-slate-200 rounded-xl p-6 md:p-8 shadow-xs">
-      {/* Headword Header */}
+      {/* Stage 1: Headword Header */}
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between pb-6 border-b border-slate-200">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 mb-2">
-            <span>CEFR {entry.cefrLevel}</span>
-            <span aria-hidden="true">·</span>
-            <span>{entry.twHighSchoolLevel}</span>
+            <span>CEFR {entry.cefrLevel || '—'}</span>
+            {entry.twHighSchoolLevel ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{entry.twHighSchoolLevel}</span>
+              </>
+            ) : null}
+            {sourceLabel ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className={isStreaming ? 'text-sky-700 font-semibold' : 'text-slate-500'}>
+                  {sourceLabel}
+                </span>
+              </>
+            ) : null}
             {entry.queryMatchedFrom ? (
               <>
                 <span aria-hidden="true">·</span>
@@ -72,7 +116,7 @@ export function DictionaryEntryView({
             >
               <Volume2 className="w-3.5 h-3.5 text-sky-700" />
               <span>US</span>
-              <span className="font-mono-tabular text-slate-600">{entry.phoneticUS}</span>
+              <span className="font-mono-tabular text-slate-600">{entry.phoneticUS || '...'}</span>
             </button>
 
             <button
@@ -83,7 +127,7 @@ export function DictionaryEntryView({
             >
               <Volume2 className="w-3.5 h-3.5 text-slate-600" />
               <span>UK</span>
-              <span className="font-mono-tabular text-slate-600">{entry.phoneticUK}</span>
+              <span className="font-mono-tabular text-slate-600">{entry.phoneticUK || '...'}</span>
             </button>
           </div>
         </div>
@@ -92,11 +136,11 @@ export function DictionaryEntryView({
           <button
             type="button"
             onClick={() => onLookupWord(entry.word, true)}
-            disabled={isRefreshing}
+            disabled={isRefreshing || isStreaming}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
             title="使用 AI 重新整理此單字解析"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing || isStreaming ? 'animate-spin' : ''}`} />
             <span>重新 AI 解析</span>
           </button>
 
@@ -108,105 +152,137 @@ export function DictionaryEntryView({
           ) : (
             <button
               type="button"
-              onClick={() => onAddToDeck(entry)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
+              disabled={!isCompleteEntry}
+              onClick={() => {
+                if (isCompleteEntry) {
+                  onAddToDeck(entry as DictionaryEntry);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
             >
               <BookmarkPlus className="w-4 h-4" />
-              <span>加入 SRS 單字卡</span>
+              <span>{isStreaming ? '解析完成可加入' : '加入 SRS 單字卡'}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Core Summary */}
+      {/* Stage 1: Core Summary */}
       <div className="py-5 border-b border-slate-200">
         <h3 className="text-xs font-semibold tracking-wide text-slate-500 mb-1.5">核心語意總覽</h3>
-        <p className="text-base leading-relaxed text-slate-800 max-w-prose">{entry.coreSummaryZh}</p>
+        {entry.coreSummaryZh ? (
+          <p className="text-base leading-relaxed text-slate-800 max-w-prose">{entry.coreSummaryZh}</p>
+        ) : (
+          <div className="h-5 w-3/4 bg-slate-100 rounded animate-pulse" />
+        )}
       </div>
 
-      {/* Definitions & Collocations */}
+      {/* Stage 1: Definitions & Collocations */}
       <section className="py-6 border-b border-slate-200">
         <h3 className="text-sm font-semibold text-slate-900 mb-4">詞義解析與大考搭配詞</h3>
-        <div className="space-y-6">
-          {entry.definitions.map((def, idx) => (
-            <div key={`${def.partOfSpeech}-${idx}`} className="space-y-2.5">
-              <div className="flex flex-wrap items-baseline gap-2.5">
-                <span className="font-mono-tabular text-xs font-semibold text-sky-800">
-                  {def.partOfSpeech}
-                </span>
-                <p className="text-base font-semibold text-slate-900">{def.meaningZh}</p>
-              </div>
-              <p className="text-sm leading-relaxed text-slate-600 max-w-prose">{def.nuanceNote}</p>
-              {def.collocations && def.collocations.length > 0 ? (
-                <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-slate-700">
-                  <span className="text-xs font-semibold text-slate-500 self-center">常用搭配：</span>
-                  {def.collocations.map((col, cIdx) => (
-                    <span key={cIdx} className="text-slate-700">
-                      {col}
-                      {cIdx < def.collocations.length - 1 ? (
-                        <span className="ml-4 text-slate-300" aria-hidden="true">
-                          /
-                        </span>
-                      ) : null}
-                    </span>
-                  ))}
+        {definitions.length > 0 ? (
+          <div className="space-y-6">
+            {definitions.map((def, idx) => (
+              <div key={`${def.partOfSpeech}-${idx}`} className="space-y-2.5">
+                <div className="flex flex-wrap items-baseline gap-2.5">
+                  <span className="font-mono-tabular text-xs font-semibold text-sky-800">
+                    {def.partOfSpeech}
+                  </span>
+                  <p className="text-base font-semibold text-slate-900">{def.meaningZh}</p>
                 </div>
-              ) : null}
-            </div>
-          ))}
-        </div>
+                <p className="text-sm leading-relaxed text-slate-600 max-w-prose">{def.nuanceNote}</p>
+                {def.collocations && def.collocations.length > 0 ? (
+                  <div className="pt-1 flex flex-wrap gap-x-4 gap-y-1.5 text-sm text-slate-700">
+                    <span className="text-xs font-semibold text-slate-500 self-center">常用搭配：</span>
+                    {def.collocations.map((col, cIdx) => (
+                      <span key={cIdx} className="text-slate-700">
+                        {col}
+                        {cIdx < def.collocations.length - 1 ? (
+                          <span className="ml-4 text-slate-300" aria-hidden="true">
+                            /
+                          </span>
+                        ) : null}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-3 animate-pulse">
+            <div className="h-5 w-1/2 bg-slate-100 rounded" />
+            <div className="h-4 w-5/6 bg-slate-100 rounded" />
+          </div>
+        )}
       </section>
 
-      {/* Memory Hook */}
+      {/* Stage 2: Memory Hook */}
       <section className="py-6 border-b border-slate-200">
         <h3 className="text-sm font-semibold text-slate-900 mb-3">字根字首與記憶聯想</h3>
-        <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
-          <div className="font-mono-tabular text-xs md:text-sm font-medium text-sky-900 break-words">
-            {entry.memoryHook.rootsAndAffixes}
+        {entry.memoryHook ? (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+            <div className="font-mono-tabular text-xs md:text-sm font-medium text-sky-900 break-words">
+              {entry.memoryHook.rootsAndAffixes}
+            </div>
+            <p className="text-sm leading-relaxed text-slate-700">{entry.memoryHook.mnemonicZh}</p>
           </div>
-          <p className="text-sm leading-relaxed text-slate-700">{entry.memoryHook.mnemonicZh}</p>
-        </div>
+        ) : (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2 animate-pulse">
+            <div className="h-4 w-2/3 bg-slate-200 rounded" />
+            <div className="h-4 w-5/6 bg-slate-100 rounded" />
+          </div>
+        )}
       </section>
 
-      {/* Contextual Examples */}
+      {/* Stage 2: Contextual Examples */}
       <section className="py-6 border-b border-slate-200">
         <h3 className="text-sm font-semibold text-slate-900 mb-4">AI 精選學測語境例句</h3>
-        <ol className="space-y-5">
-          {entry.examples.map((ex, idx) => (
-            <li key={idx} className="flex items-start gap-3">
-              <span className="font-mono-tabular text-xs font-medium text-slate-400 mt-1 shrink-0">
-                0{idx + 1}.
-              </span>
-              <div className="flex-1 min-w-0 space-y-1.5">
-                <div className="flex items-start justify-between gap-3">
-                  <p className="text-base leading-relaxed text-slate-900">
-                    {highlightTargetWord(ex.english, entry.word)}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => speakEnglish(ex.english, 'US')}
-                    className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-slate-100 rounded-md transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
-                    aria-label={`朗讀例句 ${idx + 1}`}
-                    title="朗讀例句"
-                  >
-                    <Volume2 className="w-4 h-4" />
-                  </button>
+        {examples.length > 0 ? (
+          <ol className="space-y-5">
+            {examples.map((ex, idx) => (
+              <li key={idx} className="flex items-start gap-3">
+                <span className="font-mono-tabular text-xs font-medium text-slate-400 mt-1 shrink-0">
+                  0{idx + 1}.
+                </span>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-base leading-relaxed text-slate-900">
+                      {highlightTargetWord(ex.english, entry.word)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => speakEnglish(ex.english, 'US')}
+                      className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-slate-100 rounded-md transition-colors shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
+                      aria-label={`朗讀例句 ${idx + 1}`}
+                      title="朗讀例句"
+                    >
+                      <Volume2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-sm leading-relaxed text-slate-600">{ex.chinese}</p>
+                  <p className="text-xs text-slate-500">語境分類 · {ex.contextTag}</p>
                 </div>
-                <p className="text-sm leading-relaxed text-slate-600">{ex.chinese}</p>
-                <p className="text-xs text-slate-500">語境分類 · {ex.contextTag}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
+              </li>
+            ))}
+          </ol>
+        ) : isStreaming ? (
+          <div className="space-y-4 animate-pulse">
+            <div className="h-14 w-full bg-slate-100 rounded-lg" />
+            <div className="h-14 w-full bg-slate-100 rounded-lg" />
+          </div>
+        ) : (
+          <p className="text-sm text-slate-500">暫無例句。</p>
+        )}
       </section>
 
-      {/* Word Family, Synonyms, Confusables */}
+      {/* Stage 2: Word Family, Synonyms, Confusables */}
       <section className="py-6 border-b border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-8">
         <div className="space-y-4">
           <h3 className="text-sm font-semibold text-slate-900">衍生詞族與同義替換</h3>
-          {entry.wordFamily.length > 0 ? (
+          {wordFamily.length > 0 ? (
             <ul className="space-y-2 text-sm">
-              {entry.wordFamily.map((item, idx) => (
+              {wordFamily.map((item, idx) => (
                 <li key={idx} className="flex items-baseline gap-2.5">
                   <button
                     type="button"
@@ -220,15 +296,20 @@ export function DictionaryEntryView({
                 </li>
               ))}
             </ul>
+          ) : isStreaming ? (
+            <div className="space-y-2 animate-pulse">
+              <div className="h-4 w-2/3 bg-slate-100 rounded" />
+              <div className="h-4 w-1/2 bg-slate-100 rounded" />
+            </div>
           ) : (
             <p className="text-sm text-slate-500">暫無常見詞族變化。</p>
           )}
 
-          {entry.synonyms.length > 0 ? (
+          {synonyms.length > 0 ? (
             <div className="pt-2">
               <div className="text-xs font-semibold text-slate-500 mb-2">同義字（點擊可直接查詢）</div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
-                {entry.synonyms.map((syn, idx) => (
+                {synonyms.map((syn, idx) => (
                   <button
                     key={syn}
                     type="button"
@@ -236,7 +317,7 @@ export function DictionaryEntryView({
                     className="text-sky-700 hover:text-sky-900 hover:underline font-medium"
                   >
                     {syn}
-                    {idx < entry.synonyms.length - 1 ? (
+                    {idx < synonyms.length - 1 ? (
                       <span className="ml-3 text-slate-300 no-underline" aria-hidden="true">
                         ·
                       </span>
@@ -250,9 +331,9 @@ export function DictionaryEntryView({
 
         <div className="space-y-3">
           <h3 className="text-sm font-semibold text-slate-900">易混淆字辨析</h3>
-          {entry.confusables.length > 0 ? (
+          {confusables.length > 0 ? (
             <ul className="space-y-3 text-sm">
-              {entry.confusables.map((conf, idx) => (
+              {confusables.map((conf, idx) => (
                 <li key={idx} className="space-y-1">
                   <button
                     type="button"
@@ -265,17 +346,26 @@ export function DictionaryEntryView({
                 </li>
               ))}
             </ul>
+          ) : isStreaming ? (
+            <div className="space-y-2 animate-pulse">
+              <div className="h-4 w-1/2 bg-slate-100 rounded" />
+              <div className="h-4 w-5/6 bg-slate-100 rounded" />
+            </div>
           ) : (
             <p className="text-sm text-slate-500">此單字拼寫辨識度高，較無常見混淆字。</p>
           )}
         </div>
       </section>
 
-      {/* Exam Tip */}
+      {/* Stage 2: Exam Tip */}
       <section className="pt-6">
         <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
           <h3 className="text-xs font-semibold text-slate-600 mb-1">大考高頻考點與寫作建議</h3>
-          <p className="text-sm leading-relaxed text-slate-800">{entry.examTipZh}</p>
+          {entry.examTipZh ? (
+            <p className="text-sm leading-relaxed text-slate-800">{entry.examTipZh}</p>
+          ) : (
+            <div className="h-4 w-5/6 bg-slate-200 rounded animate-pulse mt-1" />
+          )}
         </div>
       </section>
     </article>
