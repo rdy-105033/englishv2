@@ -1,7 +1,15 @@
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { DictionaryEntry } from '../types/vocabulary';
-import { normalizeWordToken } from './ceecIndex';
+
+function normalizeWordToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/’/g, "'")
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
 
 const SHARED_DICT_COLLECTION = 'shared_dictionary';
 const SHARED_ALIAS_COLLECTION = 'shared_query_aliases';

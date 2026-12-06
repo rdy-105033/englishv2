@@ -1,11 +1,37 @@
 import { AlertCircle, ArrowRight, Camera, Search, Sparkles } from 'lucide-react';
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
-import { isCeecEntryInDeck, searchCeecAutocomplete, type CeecVocabEntry } from '../utils/ceecIndex';
+import type { CeecVocabEntry } from '../utils/ceecIndex';
 import { getStatusLabelZh, isCardDue } from '../utils/srs';
 import { DictionaryEntryView, type LookupSourceType } from './DictionaryEntryView';
-import { PhotoVocabScanner } from './PhotoVocabScanner';
+
+const PhotoVocabScanner = lazy(() =>
+  import('./PhotoVocabScanner').then((m) => ({ default: m.PhotoVocabScanner }))
+);
+
+let ceecModulePromise: Promise<typeof import('../utils/ceecIndex')> | null = null;
+function loadCeecModule() {
+  if (!ceecModulePromise) {
+    ceecModulePromise = import('../utils/ceecIndex');
+  }
+  return ceecModulePromise;
+}
+
+function isCeecEntrySaved(entry: CeecVocabEntry, deckIdSet: Set<string>): boolean {
+  if (deckIdSet.has(entry.primaryWord.toLowerCase())) {
+    return true;
+  }
+  return entry.variants.some((v) => deckIdSet.has(v));
+}
 
 interface LookupWorkspaceProps {
   currentEntry: DictionaryEntry;
@@ -51,6 +77,38 @@ export function LookupWorkspace({
   const [lookupTab, setLookupTab] = useState<'text' | 'photo'>('text');
   const [isSuggestOpen, setIsSuggestOpen] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState(-1);
+  const [ceecApi, setCeecApi] = useState<typeof import('../utils/ceecIndex') | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const warm = () => {
+      void loadCeecModule().then((mod) => {
+        if (!cancelled) setCeecApi(mod);
+      });
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(warm, { timeout: 1500 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(warm, 700);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  function ensureCeecLoaded() {
+    if (!ceecApi) {
+      void loadCeecModule().then((mod) => setCeecApi(mod));
+    }
+  }
 
   const dueCount = deck.filter((c) => isCardDue(c)).length;
   const masteredCount = deck.filter((c) => c.status === 'mastered').length;
@@ -60,9 +118,9 @@ export function LookupWorkspace({
   const deckIdSet = useMemo(() => new Set(deck.map((c) => c.id.toLowerCase())), [deck]);
 
   const suggestions = useMemo(() => {
-    if (searchInput.trim().length < 2) return [];
-    return searchCeecAutocomplete(searchInput, 8);
-  }, [searchInput]);
+    if (!ceecApi || searchInput.trim().length < 2) return [];
+    return ceecApi.searchCeecAutocomplete(searchInput, 8);
+  }, [ceecApi, searchInput]);
 
   function handleSelectSuggestion(entry: CeecVocabEntry) {
     setSearchInput(entry.primaryWord);
@@ -147,11 +205,15 @@ export function LookupWorkspace({
                   type="text"
                   value={searchInput}
                   onChange={(e) => {
+                    ensureCeecLoaded();
                     setSearchInput(e.target.value);
                     setIsSuggestOpen(true);
                     setHighlightedIdx(-1);
                   }}
-                  onFocus={() => setIsSuggestOpen(true)}
+                  onFocus={() => {
+                    ensureCeecLoaded();
+                    setIsSuggestOpen(true);
+                  }}
                   onBlur={() => {
                     setTimeout(() => setIsSuggestOpen(false), 120);
                   }}
@@ -170,7 +232,7 @@ export function LookupWorkspace({
                     className="absolute z-20 left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-lg shadow-lg divide-y divide-slate-100 overflow-hidden"
                   >
                     {suggestions.map((entry, idx) => {
-                      const inDeck = isCeecEntryInDeck(entry, deckIdSet);
+                      const inDeck = isCeecEntrySaved(entry, deckIdSet);
                       const isHighlighted = idx === highlightedIdx;
                       return (
                         <li key={entry.id} role="option" aria-selected={isHighlighted}>
@@ -235,14 +297,22 @@ export function LookupWorkspace({
             </div>
           </>
         ) : (
-          <PhotoVocabScanner
-            deck={deck}
-            onInspectWord={(word) => {
-              setSearchInput(word);
-              onLookupWord(word);
-            }}
-            onBatchAddWords={onBatchAddWords}
-          />
+          <Suspense
+            fallback={
+              <div className="mt-4 py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50">
+                正在載入拍照辨識單字模組...
+              </div>
+            }
+          >
+            <PhotoVocabScanner
+              deck={deck}
+              onInspectWord={(word) => {
+                setSearchInput(word);
+                onLookupWord(word);
+              }}
+              onBatchAddWords={onBatchAddWords}
+            />
+          </Suspense>
         )}
       </section>
 

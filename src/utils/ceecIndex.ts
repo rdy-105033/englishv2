@@ -90,6 +90,19 @@ const VARIANT_LOOKUP_MAP = (() => {
   return map;
 })();
 
+const CEEC_LETTER_BUCKETS = (() => {
+  const buckets = new Map<string, CeecVocabEntry[]>();
+  for (const entry of CEEC_VOCAB_LIST) {
+    const existing = buckets.get(entry.firstLetter);
+    if (existing) {
+      existing.push(entry);
+    } else {
+      buckets.set(entry.firstLetter, [entry]);
+    }
+  }
+  return buckets;
+})();
+
 export function formatCeecLevelLabel(level: CeecLevel): string {
   switch (level) {
     case 3:
@@ -129,15 +142,14 @@ export function searchCeecAutocomplete(rawQuery: string, limit = 8): CeecVocabEn
   const prefixMatches: CeecVocabEntry[] = [];
   const containsMatches: CeecVocabEntry[] = [];
 
-  for (const entry of CEEC_VOCAB_LIST) {
-    const isExactOrPrefix = entry.variants.some((v) => v.startsWith(q));
-    if (isExactOrPrefix) {
+  const firstChar = q.charAt(0).toUpperCase();
+  const prefixPool = /[A-Z]/.test(firstChar)
+    ? CEEC_LETTER_BUCKETS.get(firstChar) ?? []
+    : CEEC_VOCAB_LIST;
+
+  for (const entry of prefixPool) {
+    if (entry.variants.some((v) => v.startsWith(q))) {
       prefixMatches.push(entry);
-      if (prefixMatches.length >= limit) break;
-      continue;
-    }
-    if (q.length >= 3 && entry.variants.some((v) => v.includes(q))) {
-      containsMatches.push(entry);
     }
   }
 
@@ -152,6 +164,19 @@ export function searchCeecAutocomplete(rawQuery: string, limit = 8): CeecVocabEn
   if (prefixMatches.length >= limit) {
     return prefixMatches.slice(0, limit);
   }
+
+  if (q.length >= 3) {
+    const prefixSet = new Set(prefixMatches);
+    const needed = limit - prefixMatches.length;
+    for (const entry of CEEC_VOCAB_LIST) {
+      if (prefixSet.has(entry)) continue;
+      if (entry.variants.some((v) => v.includes(q))) {
+        containsMatches.push(entry);
+        if (containsMatches.length >= needed) break;
+      }
+    }
+  }
+
   return [...prefixMatches, ...containsMatches].slice(0, limit);
 }
 
@@ -188,10 +213,11 @@ export function filterCeecVocab(options: {
   } = options;
 
   const q = normalizeWordToken(query);
+  const sourceList =
+    letter !== 'all' ? CEEC_LETTER_BUCKETS.get(letter) ?? [] : CEEC_VOCAB_LIST;
 
-  return CEEC_VOCAB_LIST.filter((entry) => {
+  return sourceList.filter((entry) => {
     if (level !== 'all' && entry.level !== level) return false;
-    if (letter !== 'all' && entry.firstLetter !== letter) return false;
     if (pos !== 'all' && !matchesPosCategory(entry.pos, pos)) return false;
 
     if (deckStatus !== 'all' && deckIdSet) {

@@ -24,6 +24,32 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+app.get('/api/lookup', async (req, res) => {
+  try {
+    const rawWord =
+      typeof req.query.word === 'string'
+        ? req.query.word
+        : typeof req.query.query === 'string'
+          ? req.query.query
+          : '';
+    const forceRefresh = req.query.forceRefresh === 'true';
+    const entry = await lookupWordWithAI(rawWord, forceRefresh);
+    if (!forceRefresh) {
+      res.setHeader('Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=604800');
+    } else {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    res.json({ entry });
+  } catch (error) {
+    const err = error as Error & { statusCode?: number };
+    const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(statusCode).json({
+      error: err.message || '查詢單字時發生伺服器錯誤，請稍後再試。',
+    });
+  }
+});
+
 app.post('/api/lookup', async (req, res) => {
   try {
     const query = typeof req.body?.query === 'string' ? req.body.query : '';

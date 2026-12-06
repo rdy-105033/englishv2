@@ -1,18 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { ClozeQuizWorkspace } from './components/ClozeQuizWorkspace';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { LookupSourceType } from './components/DictionaryEntryView';
 import { LookupWorkspace } from './components/LookupWorkspace';
-import { SrsReviewWorkspace } from './components/SrsReviewWorkspace';
-import { WordbookWorkspace } from './components/WordbookWorkspace';
-import { findOfflineDictionaryEntry } from './data/offlineDictionary';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { STARTER_VOCABULARY } from './data/starterVocabulary';
 import type { DictionaryEntry, ReviewRating, SrsCard, StudyStats } from './types/vocabulary';
 import { loadAllFromIndexedCache, saveEntriesToIndexedCache } from './utils/indexedCache';
-import {
-  getSharedDictionaryEntriesBatch,
-  getSharedDictionaryEntry,
-  saveSharedDictionaryEntry,
-} from './utils/sharedCache';
 import {
   applySm2Review,
   createSrsCardFromEntry,
@@ -27,6 +19,41 @@ import {
   saveLookupCache,
   saveStudyStats,
 } from './utils/storage';
+
+const SrsReviewWorkspace = lazy(() =>
+  import('./components/SrsReviewWorkspace').then((m) => ({ default: m.SrsReviewWorkspace }))
+);
+const ClozeQuizWorkspace = lazy(() =>
+  import('./components/ClozeQuizWorkspace').then((m) => ({ default: m.ClozeQuizWorkspace }))
+);
+const WordbookWorkspace = lazy(() =>
+  import('./components/WordbookWorkspace').then((m) => ({ default: m.WordbookWorkspace }))
+);
+
+let offlineDictPromise: Promise<typeof import('./data/offlineDictionary')> | null = null;
+function loadOfflineDictionary() {
+  if (!offlineDictPromise) {
+    offlineDictPromise = import('./data/offlineDictionary');
+  }
+  return offlineDictPromise;
+}
+
+let sharedCachePromise: Promise<typeof import('./utils/sharedCache')> | null = null;
+function loadSharedCache() {
+  if (!sharedCachePromise) {
+    sharedCachePromise = import('./utils/sharedCache');
+  }
+  return sharedCachePromise;
+}
+
+function TabLoadingFallback() {
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3 animate-pulse">
+      <div className="h-5 w-44 bg-slate-200 rounded mx-auto" />
+      <div className="h-4 w-72 bg-slate-100 rounded mx-auto" />
+    </div>
+  );
+}
 
 type ActiveTab = 'lookup' | 'review' | 'quiz' | 'wordbook';
 
@@ -46,20 +73,132 @@ export default function App() {
 
   const activeRequestIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const lookupCacheRef = useRef(lookupCache);
+  lookupCacheRef.current = lookupCache;
 
   const dueCount = deck.filter((c) => isCardDue(c)).length;
 
-  // Hydrate high-capacity IndexedDB cache (up to 5,000 entries) on startup
+  // Hydrate high-capacity IndexedDB cache (up to 5,000 entries) & warm offline dictionary on idle
   useEffect(() => {
     let cancelled = false;
     void loadAllFromIndexedCache().then((idbMap) => {
       if (cancelled || Object.keys(idbMap).length === 0) return;
       setLookupCache((prev) => ({ ...idbMap, ...prev }));
     });
+
+    const warmOffline = () => {
+      void loadOfflineDictionary().then((mod) => {
+        if (cancelled) return;
+        const entries = mod.getAllOfflineEntries();
+        setLookupCache((prev) => {
+          const offlineMap: Record<string, DictionaryEntry> = {};
+          for (const e of entries) {
+            const k = e.word.toLowerCase();
+            if (!prev[k]) offlineMap[k] = e;
+          }
+          return Object.keys(offlineMap).length > 0 ? { ...offlineMap, ...prev } : prev;
+        });
+      });
+    };
+
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+
+    if (typeof w.requestIdleCallback === 'function') {
+      idleId = w.requestIdleCallback(warmOffline, { timeout: 1200 });
+    } else {
+      timerId = window.setTimeout(warmOffline, 400);
+    }
+
     return () => {
       cancelled = true;
+      if (idleId !== null) w.cancelIdleCallback?.(idleId);
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, []);
+
+  // Idle background prefetch of related synonyms & confusables from Firestore shared cache (0 extra AI cost)
+  useEffect(() => {
+    if (isLookingUp || !currentEntry?.word) return;
+
+    const candidates = Array.from(
+      new Set(
+        [
+          ...(currentEntry.synonyms ?? []).slice(0, 2),
+          ...(currentEntry.confusables ?? []).slice(0, 1).map((c) => c.word),
+        ]
+          .map((w) => w.trim())
+          .filter((w) => w.length > 0 && !lookupCacheRef.current[w.toLowerCase()])
+      )
+    );
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    const runPrefetch = async () => {
+      try {
+        const offlineMod = await loadOfflineDictionary();
+        if (cancelled) return;
+
+        const remainingForShared: string[] = [];
+        const foundEntries: Array<{ key: string; entry: DictionaryEntry }> = [];
+
+        for (const word of candidates) {
+          const off = offlineMod.findOfflineDictionaryEntry(word);
+          if (off) {
+            foundEntries.push({ key: word.toLowerCase(), entry: off });
+          } else {
+            remainingForShared.push(word);
+          }
+        }
+
+        if (remainingForShared.length > 0) {
+          const sharedMod = await loadSharedCache();
+          if (cancelled) return;
+          const sharedHits = await sharedMod.getSharedDictionaryEntriesBatch(remainingForShared);
+          if (cancelled) return;
+          for (const hit of Object.values(sharedHits)) {
+            foundEntries.push({ key: hit.word.trim().toLowerCase(), entry: hit });
+          }
+        }
+
+        if (foundEntries.length > 0 && !cancelled) {
+          setLookupCache((prev) => {
+            const next = { ...prev };
+            for (const item of foundEntries) {
+              next[item.key] = item.entry;
+            }
+            return next;
+          });
+          void saveEntriesToIndexedCache(foundEntries);
+        }
+      } catch {
+        // Silent background prefetch failure
+      }
+    };
+
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+
+    if (typeof w.requestIdleCallback === 'function') {
+      idleId = w.requestIdleCallback(() => void runPrefetch(), { timeout: 2500 });
+    } else {
+      timerId = window.setTimeout(() => void runPrefetch(), 900);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleId !== null) w.cancelIdleCallback?.(idleId);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [currentEntry, isLookingUp]);
 
   function commitCachedEntry(
     entry: DictionaryEntry,
@@ -116,12 +255,17 @@ export default function App() {
 
     const contentType = response.headers.get('content-type') || '';
     if (!response.ok || !response.body || !contentType.includes('text/event-stream')) {
-      const fallbackRes = await fetch('/api/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: trimmedQuery, forceRefresh }),
-        signal,
-      });
+      const fallbackRes = !forceRefresh
+        ? await fetch(`/api/lookup?word=${encodeURIComponent(trimmedQuery)}`, {
+            method: 'GET',
+            signal,
+          })
+        : await fetch('/api/lookup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: trimmedQuery, forceRefresh }),
+            signal,
+          });
       const payload = (await fallbackRes.json()) as { entry?: DictionaryEntry; error?: string };
       if (!fallbackRes.ok || !payload.entry) {
         throw new Error(payload.error || '查詢失敗，請稍後再試。');
@@ -190,7 +334,8 @@ export default function App() {
 
     // Layer 1: Static Offline Core Dictionary (0ms)
     if (!forceRefresh) {
-      const offlineHit = findOfflineDictionaryEntry(trimmed);
+      const offlineMod = await loadOfflineDictionary();
+      const offlineHit = offlineMod.findOfflineDictionaryEntry(trimmed);
       if (offlineHit) {
         abortControllerRef.current?.abort();
         activeRequestIdRef.current++;
@@ -218,9 +363,11 @@ export default function App() {
     setIsLookingUp(true);
 
     try {
+      const sharedMod = await loadSharedCache();
+
       // Layer 3: Site-Wide Shared Firestore Cache
       if (!forceRefresh) {
-        const sharedHit = await getSharedDictionaryEntry(trimmed);
+        const sharedHit = await sharedMod.getSharedDictionaryEntry(trimmed);
         if (requestId !== activeRequestIdRef.current) return;
         if (sharedHit) {
           commitCachedEntry(sharedHit, trimmed, 'shared');
@@ -234,7 +381,7 @@ export default function App() {
       if (requestId !== activeRequestIdRef.current) return;
 
       commitCachedEntry(entry, trimmed, 'ai');
-      void saveSharedDictionaryEntry(entry, trimmed, forceRefresh);
+      void sharedMod.saveSharedDictionaryEntry(entry, trimmed, forceRefresh);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         return;
@@ -333,10 +480,15 @@ export default function App() {
     const idbItems: Array<{ key: string; entry: DictionaryEntry }> = [];
     const pendingSharedLookup: string[] = [];
 
+    const [offlineMod, sharedMod] = await Promise.all([
+      loadOfflineDictionary(),
+      loadSharedCache(),
+    ]);
+
     // 1. Resolve offline & local cache hits instantly (0ms)
     for (const word of targets) {
       const key = word.toLowerCase();
-      const offlineHit = findOfflineDictionaryEntry(word);
+      const offlineHit = offlineMod.findOfflineDictionaryEntry(word);
       const hit = offlineHit ?? nextCache[key];
       if (hit) {
         newEntries.push(hit);
@@ -350,7 +502,7 @@ export default function App() {
     // 2. Check Firestore site-wide shared cache for remaining words
     let pendingAiWords: string[] = [];
     if (pendingSharedLookup.length > 0) {
-      const sharedHits = await getSharedDictionaryEntriesBatch(pendingSharedLookup);
+      const sharedHits = await sharedMod.getSharedDictionaryEntriesBatch(pendingSharedLookup);
       for (const word of pendingSharedLookup) {
         const hit = sharedHits[word.toLowerCase()];
         if (hit) {
@@ -384,7 +536,7 @@ export default function App() {
             const canonical = entry.word.trim().toLowerCase();
             nextCache[canonical] = entry;
             idbItems.push({ key: canonical, entry });
-            void saveSharedDictionaryEntry(entry);
+            void sharedMod.saveSharedDictionaryEntry(entry);
           }
           if (Array.isArray(payload.failedWords)) {
             failedWords.push(...payload.failedWords);
@@ -510,8 +662,9 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Primary CTA */}
-          <div className="shrink-0">
+          {/* Zone 3: Primary CTA (+ Optional PWA Install Action) */}
+          <div className="shrink-0 flex items-center gap-2">
+            <PWAInstallButton />
             <button
               type="button"
               onClick={() => setActiveTab('review')}
@@ -551,6 +704,8 @@ export default function App() {
         </nav>
       </header>
 
+      <OfflineIndicator />
+
       {/* Main Content Container */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
         {activeTab === 'lookup' ? (
@@ -569,35 +724,39 @@ export default function App() {
             onBatchAddWords={handleBatchAddWords}
             onStartReview={() => setActiveTab('review')}
           />
-        ) : activeTab === 'review' ? (
-          <SrsReviewWorkspace
-            deck={deck}
-            onRateCard={handleRateCard}
-            onUpdateNote={handleUpdateNote}
-            onBackToLookup={() => setActiveTab('lookup')}
-          />
-        ) : activeTab === 'quiz' ? (
-          <ClozeQuizWorkspace
-            deck={deck}
-            onApplyQuizPenalty={handleApplyQuizPenalty}
-            onGoToReview={() => setActiveTab('review')}
-          />
         ) : (
-          <WordbookWorkspace
-            deck={deck}
-            onInspectInDictionary={(entry) => {
-              setCurrentEntry(entry);
-              setLookupSource('local');
-              setActiveTab('lookup');
-            }}
-            onLookupWord={(word) => handleLookupWord(word)}
-            onBatchAddWords={handleBatchAddWords}
-            onDeleteCard={handleDeleteCard}
-            onResetCard={handleResetCard}
-            onUpdateNote={handleUpdateNote}
-            onImportDeck={handleImportDeck}
-            onRestoreStarterPack={handleRestoreStarterPack}
-          />
+          <Suspense fallback={<TabLoadingFallback />}>
+            {activeTab === 'review' ? (
+              <SrsReviewWorkspace
+                deck={deck}
+                onRateCard={handleRateCard}
+                onUpdateNote={handleUpdateNote}
+                onBackToLookup={() => setActiveTab('lookup')}
+              />
+            ) : activeTab === 'quiz' ? (
+              <ClozeQuizWorkspace
+                deck={deck}
+                onApplyQuizPenalty={handleApplyQuizPenalty}
+                onGoToReview={() => setActiveTab('review')}
+              />
+            ) : (
+              <WordbookWorkspace
+                deck={deck}
+                onInspectInDictionary={(entry) => {
+                  setCurrentEntry(entry);
+                  setLookupSource('local');
+                  setActiveTab('lookup');
+                }}
+                onLookupWord={(word) => handleLookupWord(word)}
+                onBatchAddWords={handleBatchAddWords}
+                onDeleteCard={handleDeleteCard}
+                onResetCard={handleResetCard}
+                onUpdateNote={handleUpdateNote}
+                onImportDeck={handleImportDeck}
+                onRestoreStarterPack={handleRestoreStarterPack}
+              />
+            )}
+          </Suspense>
         )}
       </main>
 

@@ -6,8 +6,8 @@ export interface CompressedImageResult {
 
 export async function compressImageFileToBase64(
   file: File,
-  maxDimension = 1600,
-  quality = 0.85
+  maxDimension = 1280,
+  quality = 0.82
 ): Promise<CompressedImageResult> {
   if (!file.type.startsWith('image/')) {
     throw new Error('請選擇圖片格式的檔案（JPG、PNG、WebP 或手機拍照）。');
@@ -16,16 +16,37 @@ export async function compressImageFileToBase64(
   const previewUrl = URL.createObjectURL(file);
 
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('無法讀取這張圖片，請嘗試其他照片。'));
-      el.src = previewUrl;
-    });
+    let source: CanvasImageSource | null = null;
+    let sourceWidth = 0;
+    let sourceHeight = 0;
+    let bitmap: ImageBitmap | null = null;
 
-    const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
-    const targetWidth = Math.max(1, Math.round(img.width * scale));
-    const targetHeight = Math.max(1, Math.round(img.height * scale));
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(file);
+        source = bitmap;
+        sourceWidth = bitmap.width;
+        sourceHeight = bitmap.height;
+      } catch {
+        bitmap = null;
+      }
+    }
+
+    if (!source) {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('無法讀取這張圖片，請嘗試其他照片。'));
+        el.src = previewUrl;
+      });
+      source = img;
+      sourceWidth = img.width;
+      sourceHeight = img.height;
+    }
+
+    const scale = Math.min(1, maxDimension / Math.max(sourceWidth, sourceHeight));
+    const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
+    const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
 
     const canvas = document.createElement('canvas');
     canvas.width = targetWidth;
@@ -33,12 +54,14 @@ export async function compressImageFileToBase64(
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
+      bitmap?.close();
       throw new Error('瀏覽器畫布初始化失敗，無法處理圖片。');
     }
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, targetWidth, targetHeight);
-    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+    ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+    bitmap?.close();
 
     const dataUrl = canvas.toDataURL('image/jpeg', quality);
     const commaIdx = dataUrl.indexOf(',');

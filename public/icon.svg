@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="55%" stop-color="#0369a1" />
+      <stop offset="100%" stop-color="#0c4a6e" />
+    </linearGradient>
+    <linearGradient id="ribbonGrad" x1="256" y1="136" x2="256" y2="388" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <rect x="20" y="20" width="472" height="472" rx="96" stroke="#bae6fd" stroke-opacity="0.18" stroke-width="3" />
+  <!-- Left Open Book Page -->
+  <path
+    d="M112 152C112 138.745 122.745 128 136 128H220C239.882 128 256 144.118 256 164V372C256 358.745 245.255 348 232 348H136C122.745 348 112 337.255 112 324V152Z"
+    fill="#f8fafc"
+  />
+  <!-- Right Open Book Page -->
+  <path
+    d="M400 152C400 138.745 389.255 128 376 128H292C272.118 128 256 144.118 256 164V372C256 358.745 266.745 348 280 348H376C389.255 348 400 337.255 400 324V152Z"
+    fill="#e0f2fe"
+  />
+  <!-- Center Spine Shadow -->
+  <rect x="252" y="156" width="8" height="214" rx="4" fill="#0369a1" fill-opacity="0.22" />
+  <!-- Bookmark Accent -->
+  <path d="M286 128H322V244L304 226L286 244V128Z" fill="url(#ribbonGrad)" />
+  <!-- Typography / Lexicon Lines Left -->
+  <rect x="142" y="176" width="84" height="14" rx="7" fill="#0f172a" />
+  <rect x="142" y="208" width="72" height="10" rx="5" fill="#64748b" fill-opacity="0.6" />
+  <rect x="142" y="234" width="84" height="10" rx="5" fill="#64748b" fill-opacity="0.45" />
+  <rect x="142" y="260" width="60" height="10" rx="5" fill="#64748b" fill-opacity="0.45" />
+  <!-- Compass / Star Accent Bottom Right -->
+  <path
+    d="M332 276L340.5 299.5L364 308L340.5 316.5L332 340L323.5 316.5L300 308L323.5 299.5L332 276Z"
+    fill="#0369a1"
+  />
+</svg>
