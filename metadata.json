@@ -1,0 +1,6 @@
+{
+  "name": "詞境 LexiAtlas — 高中生 AI 英漢字典與間隔重複背單字",
+  "description": "專為高中生打造的 AI 智能英漢字典與 SM-2 間隔重複單字記憶系統，提供大考詞頻分級、字根字首拆解、搭配詞與學測高頻例句。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,132 @@
+import { STARTER_VOCABULARY } from '../data/starterVocabulary';
+import type { DictionaryEntry, SrsCard, StudyStats } from '../types/vocabulary';
+import { createSrsCardFromEntry, DAY_MS, getLocalDateString } from './srs';
+
+const DECK_STORAGE_KEY = 'lexiatlas_srs_deck_v1';
+const STATS_STORAGE_KEY = 'lexiatlas_study_stats_v1';
+const CACHE_STORAGE_KEY = 'lexiatlas_ai_cache_v1';
+
+export function loadDeck(): SrsCard[] {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+  try {
+    const raw = window.localStorage.getItem(DECK_STORAGE_KEY);
+    if (!raw) {
+      const now = Date.now();
+      const seeded = STARTER_VOCABULARY.map((entry, idx) => {
+        const card = createSrsCardFromEntry(entry, '', now - (8 - idx) * DAY_MS);
+        // Make first 5 due right away so students can experience SRS immediately,
+        // and stagger the remaining 3 across upcoming days for a realistic 7-day forecast.
+        if (idx < 5) {
+          card.dueAt = now;
+        } else if (idx === 5) {
+          card.dueAt = now + 1 * DAY_MS;
+          card.intervalDays = 1;
+          card.repetitions = 1;
+          card.status = 'review';
+        } else if (idx === 6) {
+          card.dueAt = now + 2 * DAY_MS;
+          card.intervalDays = 3;
+          card.repetitions = 2;
+          card.status = 'review';
+        } else {
+          card.dueAt = now + 4 * DAY_MS;
+          card.intervalDays = 6;
+          card.repetitions = 2;
+          card.status = 'review';
+        }
+        return card;
+      });
+      saveDeck(seeded);
+      return seeded;
+    }
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SrsCard[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveDeck(cards: SrsCard[]): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(DECK_STORAGE_KEY, JSON.stringify(cards));
+  } catch {
+    // Ignore quota failures
+  }
+}
+
+export function loadStudyStats(): StudyStats {
+  const today = getLocalDateString();
+  const defaults: StudyStats = {
+    totalReviews: 0,
+    streakDays: 0,
+    lastStudyDate: null,
+    todayReviewCount: 0,
+    todayDate: today,
+  };
+  if (typeof window === 'undefined') {
+    return defaults;
+  }
+  try {
+    const raw = window.localStorage.getItem(STATS_STORAGE_KEY);
+    if (!raw) {
+      return defaults;
+    }
+    const parsed = JSON.parse(raw) as StudyStats;
+    return {
+      ...defaults,
+      ...parsed,
+      todayReviewCount: parsed.todayDate === today ? parsed.todayReviewCount : 0,
+      todayDate: today,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveStudyStats(stats: StudyStats): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify(stats));
+  } catch {
+    // Ignore quota failures
+  }
+}
+
+export function loadLookupCache(): Record<string, DictionaryEntry> {
+  if (typeof window === 'undefined') {
+    return {};
+  }
+  const initial: Record<string, DictionaryEntry> = {};
+  for (const entry of STARTER_VOCABULARY) {
+    initial[entry.word.toLowerCase()] = entry;
+  }
+  try {
+    const raw = window.localStorage.getItem(CACHE_STORAGE_KEY);
+    if (!raw) {
+      return initial;
+    }
+    const parsed = JSON.parse(raw) as Record<string, DictionaryEntry>;
+    return { ...initial, ...parsed };
+  } catch {
+    return initial;
+  }
+}
+
+export function saveLookupCache(cache: Record<string, DictionaryEntry>): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    const entries = Object.entries(cache).slice(-80);
+    window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore quota failures
+  }
+}
