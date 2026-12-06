@@ -23,7 +23,8 @@ app.get('/api/health', (_req, res) => {
 app.post('/api/lookup', async (req, res) => {
   try {
     const query = typeof req.body?.query === 'string' ? req.body.query : '';
-    const entry = await lookupWordWithAI(query);
+    const forceRefresh = req.body?.forceRefresh === true;
+    const entry = await lookupWordWithAI(query, forceRefresh);
     res.json({ entry });
   } catch (error) {
     const err = error as Error & { statusCode?: number };

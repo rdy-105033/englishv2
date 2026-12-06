@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { lookupWordWithAI } from '../lib/dictionary-ai.ts';
 
 interface VercelRequest extends IncomingMessage {
-  body?: { query?: unknown };
+  body?: { query?: unknown; forceRefresh?: unknown };
   method?: string;
 }
 
@@ -25,11 +25,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       }
       const raw = Buffer.concat(chunks).toString('utf8');
-      body = raw ? (JSON.parse(raw) as { query?: unknown }) : {};
+      body = raw ? (JSON.parse(raw) as { query?: unknown; forceRefresh?: unknown }) : {};
     }
 
     const query = typeof body?.query === 'string' ? body.query : '';
-    const entry = await lookupWordWithAI(query);
+    const forceRefresh = body?.forceRefresh === true;
+    const entry = await lookupWordWithAI(query, forceRefresh);
     res.status(200).json({ entry });
   } catch (error) {
     const err = error as Error & { statusCode?: number };

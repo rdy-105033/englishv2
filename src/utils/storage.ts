@@ -124,7 +124,7 @@ export function saveLookupCache(cache: Record<string, DictionaryEntry>): void {
     return;
   }
   try {
-    const entries = Object.entries(cache).slice(-80);
+    const entries = Object.entries(cache).slice(-500);
     window.localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch {
     // Ignore quota failures

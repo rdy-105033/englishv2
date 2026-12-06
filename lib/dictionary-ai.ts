@@ -176,16 +176,32 @@ const SYSTEM_INSTRUCTION = `你是一位擁有二十年教學經驗的台灣高�
 1. 所有中文說明一律使用道地「台灣繁體中文」（例如：資訊、軟體、網路、品質、搭配詞），避免簡體字或大陸用語。
 2. 如果使用者輸入中文詞彙（例如「毅力」、「環境保護」），請選出最符合高中大考核心的一個代表性英文單字作為主詞條（word），並在 queryMatchedFrom 標註原查詢詞。
 3. 如果使用者輸入的是動詞過去式、複數形或比較級（例如 went, better, phenomena），可還原為原形詞條或清楚說明其詞形。
-4. 解釋與例句必須貼近高中課綱、學測閱讀理解（科普、人文、環境、科技、校園）與英文寫作實用場景，每個詞條提供 3 句高品質例句。
+4. 解釋與例句必須貼近高中課綱、學測閱讀理解（科普、人文、環境、科技、校園）與英文寫作實用場景，每個詞條提供 2 句精煉高品質例句。
 5. 字根字首拆解（rootsAndAffixes）須符合真實詞源學，不可杜撰錯誤字根；若為單純基礎字無明顯詞綴，請說明音節或語源聯想。
 6. 易混淆字（confusables）請挑選學生在大考克漏字與文意選填最常搞混的字詞（例如 adapt / adopt / adept、affect / effect）並一針見血點出差異。
-7. 保持精煉易讀，不要堆砌冗長廢話。`;
+7. 保持精煉簡潔，不要堆砌冗長廢話。`;
+
+const SERVER_LOOKUP_CACHE = new Map<string, DictionaryEntry>();
+const MAX_SERVER_CACHE_SIZE = 500;
+
+function setServerCache(key: string, entry: DictionaryEntry) {
+  if (SERVER_LOOKUP_CACHE.size >= MAX_SERVER_CACHE_SIZE) {
+    const oldestKey = SERVER_LOOKUP_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      SERVER_LOOKUP_CACHE.delete(oldestKey);
+    }
+  }
+  SERVER_LOOKUP_CACHE.set(key, entry);
+}
 
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function lookupWordWithAI(rawQuery: string): Promise<DictionaryEntry> {
+export async function lookupWordWithAI(
+  rawQuery: string,
+  forceRefresh = false
+): Promise<DictionaryEntry> {
   const query = rawQuery.trim();
   if (!query) {
     const err = new Error('請輸入要查詢的英文單字或中文詞彙。') as Error & { statusCode?: number };
@@ -201,6 +217,14 @@ export async function lookupWordWithAI(rawQuery: string): Promise<DictionaryEntr
     throw err;
   }
 
+  const cacheKey = query.toLowerCase();
+  if (!forceRefresh) {
+    const cached = SERVER_LOOKUP_CACHE.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  }
+
   const ai = getGeminiClient();
   const preMatch = findCeecEntry(query);
   const officialNote = preMatch
@@ -208,47 +232,65 @@ export async function lookupWordWithAI(rawQuery: string): Promise<DictionaryEntr
     : '';
   const prompt = `請為台灣高中生整理以下查詢詞彙的完整英漢學習字典條目：「${query}」${officialNote}`;
 
+  const modelCandidates = [
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  ] as const;
+
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseSchema: dictionarySchema,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+  for (const candidate of modelCandidates) {
+    let shouldTryNextModel = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: candidate.model,
+          contents: prompt,
+          config: {
+            systemInstruction: SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseSchema: dictionarySchema,
+            thinkingConfig: {
+              thinkingLevel: candidate.thinkingLevel,
+            },
           },
-        },
-      });
+        });
 
-      const rawText = response.text?.trim();
-      if (!rawText) {
-        throw new Error('AI 未回傳有效內容，請稍後再試。');
-      }
+        const rawText = response.text?.trim();
+        if (!rawText) {
+          throw new Error('AI 未回傳有效內容，請稍後再試。');
+        }
 
-      const parsed = JSON.parse(rawText) as DictionaryEntry;
-      if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
-        throw new Error('AI 回傳格式不完整，請重新查詢。');
-      }
+        const parsed = JSON.parse(rawText) as DictionaryEntry;
+        if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
+          throw new Error('AI 回傳格式不完整，請重新查詢。');
+        }
 
-      const officialMatch = findCeecEntry(parsed.word) ?? preMatch;
-      if (officialMatch) {
-        parsed.twHighSchoolLevel = formatCeecLevelLabel(officialMatch.level);
-      }
+        const officialMatch = findCeecEntry(parsed.word) ?? preMatch;
+        if (officialMatch) {
+          parsed.twHighSchoolLevel = formatCeecLevelLabel(officialMatch.level);
+        }
 
-      return parsed;
-    } catch (error) {
-      lastError = error;
-      const status = (error as { status?: number })?.status;
-      if (status === 400 || status === 403 || status === 404) {
-        break;
+        setServerCache(cacheKey, parsed);
+        setServerCache(parsed.word.trim().toLowerCase(), parsed);
+
+        return parsed;
+      } catch (error) {
+        lastError = error;
+        const status = (error as { status?: number })?.status;
+        if (status === 403 || status === 404) {
+          shouldTryNextModel = true;
+          break;
+        }
+        if (status === 400) {
+          break;
+        }
+        if (attempt === 0) {
+          await sleep(400);
+        }
       }
-      if (attempt === 0) {
-        await sleep(500);
-      }
+    }
+    if (!shouldTryNextModel) {
+      break;
     }
   }
 
