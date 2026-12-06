@@ -1,7 +1,7 @@
-import { CheckCircle2, Download, Layers, RotateCcw, Search, Trash2, Upload, Volume2 } from 'lucide-react';
+import { BookOpen, Download, RotateCcw, Search, Trash2, Upload, Volume2 } from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { VOCAB_PACKS } from '../data/vocabPacks';
 import type { CardStatus, DictionaryEntry, SrsCard } from '../types/vocabulary';
+import { CEEC_LEVEL_COUNTS } from '../utils/ceecIndex';
 import { speakEnglish } from '../utils/speech';
 import {
   formatDueRelative,
@@ -9,38 +9,40 @@ import {
   getStatusLabelZh,
   isCardDue,
 } from '../utils/srs';
+import { CeecWordBankBrowser } from './CeecWordBankBrowser';
 
 interface WordbookWorkspaceProps {
   deck: SrsCard[];
   onInspectInDictionary: (entry: DictionaryEntry) => void;
+  onLookupWord: (word: string) => void;
+  onBatchAddWords: (words: string[]) => Promise<{ addedCount: number; failedWords: string[] }>;
   onDeleteCard: (cardId: string) => void;
   onResetCard: (cardId: string) => void;
   onUpdateNote: (cardId: string, note: string) => void;
   onImportDeck: (cards: SrsCard[]) => void;
   onRestoreStarterPack: () => void;
-  onAddVocabPack: (entries: DictionaryEntry[]) => number;
 }
 
 type FilterOption = 'all' | 'due' | CardStatus;
+type WordbookView = 'my-deck' | 'ceec-bank';
 
 export function WordbookWorkspace({
   deck,
   onInspectInDictionary,
+  onLookupWord,
+  onBatchAddWords,
   onDeleteCard,
   onResetCard,
   onUpdateNote,
   onImportDeck,
   onRestoreStarterPack,
-  onAddVocabPack,
 }: WordbookWorkspaceProps) {
+  const [viewMode, setViewMode] = useState<WordbookView>('my-deck');
   const [filter, setFilter] = useState<FilterOption>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCardId, setSelectedCardId] = useState<string | null>(deck[0]?.id ?? null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
-  const [packFeedback, setPackFeedback] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const deckIdSet = useMemo(() => new Set(deck.map((c) => c.id.toLowerCase())), [deck]);
 
   const now = Date.now();
   const dueCount = deck.filter((c) => isCardDue(c, now)).length;
@@ -111,6 +113,51 @@ export function WordbookWorkspace({
 
   return (
     <div className="space-y-8">
+      {/* Wordbook Section Switcher */}
+      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white border border-slate-200 rounded-xl px-6 py-4">
+        <div>
+          <h1 className="font-display-serif text-xl font-bold text-slate-900">
+            個人單字庫與教育部 3–6 級字庫
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            管理您的 SM-2 記憶卡排程，或瀏覽 111 課綱官方第 3–6 級完整參考詞彙表
+          </p>
+        </div>
+
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start sm:self-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => setViewMode('my-deck')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              viewMode === 'my-deck'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            我的單字卡 ({deck.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('ceec-bank')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              viewMode === 'ceec-bank'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            教育部 3–6 級字庫 ({CEEC_LEVEL_COUNTS.total})
+          </button>
+        </div>
+      </section>
+
+      {viewMode === 'ceec-bank' ? (
+        <CeecWordBankBrowser
+          deck={deck}
+          onLookupWord={onLookupWord}
+          onBatchAddWords={onBatchAddWords}
+        />
+      ) : (
+        <>
       {/* KPI Summary Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -248,6 +295,15 @@ export function WordbookWorkspace({
 
             <button
               type="button"
+              onClick={() => setViewMode('ceec-bank')}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-800 bg-sky-50 border border-sky-200 hover:bg-sky-100 rounded-lg transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>前往教育部 3–6 級字庫挑選新字</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onRestoreStarterPack}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
             >
@@ -255,79 +311,6 @@ export function WordbookWorkspace({
               <span>補充學測高頻精選詞彙（不覆蓋現有進度）</span>
             </button>
           </div>
-        </div>
-      </section>
-
-      {/* Level 3-6 Curated Vocabulary Packs */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <Layers className="w-4 h-4 text-sky-700" />
-              <span>高中 7000 單字 · Level 3–6 主題詞庫包一鍵匯入</span>
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              依大考中心級數與 108 課綱主題分類，點選即可將尚未收錄的單字加入您的 SRS 複習清單
-            </p>
-          </div>
-          {packFeedback ? (
-            <span className="text-xs font-medium text-emerald-700">{packFeedback}</span>
-          ) : null}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {VOCAB_PACKS.map((pack) => {
-            const missingCount = pack.entries.filter(
-              (e) => !deckIdSet.has(e.word.toLowerCase())
-            ).length;
-            const allImported = missingCount === 0;
-            return (
-              <div
-                key={pack.id}
-                className="border border-slate-200 rounded-lg p-4 flex flex-col justify-between gap-3 bg-slate-50/50"
-              >
-                <div className="space-y-1.5">
-                  <div className="text-xs text-slate-500">
-                    {pack.levelLabel} · {pack.topicLabel}
-                  </div>
-                  <h3 className="text-sm font-semibold text-slate-900">{pack.title}</h3>
-                  <p className="text-xs text-slate-600 leading-relaxed">{pack.descriptionZh}</p>
-                  <div className="text-xs font-mono-tabular text-slate-500 pt-1">
-                    收錄：{pack.entries.map((e) => e.word).join(' · ')}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/80">
-                  <span className="text-xs text-slate-500 font-mono-tabular">
-                    共 {pack.entries.length} 字 ·{' '}
-                    {allImported ? '已全數收錄' : `可新增 ${missingCount} 字`}
-                  </span>
-
-                  {allImported ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>已全部加入</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const added = onAddVocabPack(pack.entries);
-                        setPackFeedback(
-                          added > 0
-                            ? `已將「${pack.title}」的 ${added} 個新單字加入複習清單。`
-                            : `「${pack.title}」中的單字已全數在單字庫內。`
-                        );
-                      }}
-                      className="px-3.5 py-1.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      一鍵加入 ({missingCount})
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
         </div>
       </section>
 
@@ -533,6 +516,8 @@ export function WordbookWorkspace({
           )}
         </aside>
       </section>
+        </>
+      )}
     </div>
   );
 }

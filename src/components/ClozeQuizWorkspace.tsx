@@ -1,7 +1,9 @@
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Sparkles, Volume2, XCircle } from 'lucide-react';
 import { Fragment, useMemo, useState } from 'react';
+import type { CeecLevel } from '../data/ceecVocab';
 import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { ClozeQuizData, SrsCard } from '../types/vocabulary';
+import { pickRandomCeecWords } from '../utils/ceecIndex';
 import { speakEnglish } from '../utils/speech';
 
 interface ClozeQuizWorkspaceProps {
@@ -22,7 +24,9 @@ export function ClozeQuizWorkspace({
   onApplyQuizPenalty,
   onGoToReview,
 }: ClozeQuizWorkspaceProps) {
-  const [sourceMode, setSourceMode] = useState<'priority' | 'all'>('priority');
+  const [sourceMode, setSourceMode] = useState<'priority' | 'all' | 'ceec'>('priority');
+  const [ceecLevel, setCeecLevel] = useState<CeecLevel | 'all'>(4);
+  const [ceecDrawTick, setCeecDrawTick] = useState(0);
   const [topicHint, setTopicHint] = useState('');
   const [quiz, setQuiz] = useState<ClozeQuizData | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -34,6 +38,15 @@ export function ClozeQuizWorkspace({
   const [penaltyAppliedCount, setPenaltyAppliedCount] = useState(0);
 
   const candidateWords = useMemo(() => {
+    if (sourceMode === 'ceec') {
+      void ceecDrawTick;
+      return pickRandomCeecWords({ level: ceecLevel, count: 6 }).map((item) => ({
+        word: item.primaryWord,
+        partOfSpeech: item.pos,
+        meaningZh: `教育部第 ${item.level} 級詞彙（請依高中文意選填常見考法使用）`,
+      }));
+    }
+
     const pool =
       sourceMode === 'priority'
         ? [...deck].sort((a, b) => a.dueAt - b.dueAt)
@@ -61,7 +74,7 @@ export function ClozeQuizWorkspace({
       }
     }
     return mapped;
-  }, [deck, sourceMode]);
+  }, [ceecDrawTick, ceecLevel, deck, sourceMode]);
 
   async function handleGenerateQuiz() {
     setIsGenerating(true);
@@ -213,7 +226,7 @@ export function ClozeQuizWorkspace({
 
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
                 onClick={() => setSourceMode('priority')}
@@ -234,9 +247,48 @@ export function ClozeQuizWorkspace({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                全單字庫隨機抽選
+                個人字庫抽選
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourceMode('ceec')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                  sourceMode === 'ceec'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                教育部 3–6 級隨機出題
               </button>
             </div>
+
+            {sourceMode === 'ceec' ? (
+              <div className="flex items-center gap-2">
+                <select
+                  value={ceecLevel}
+                  onChange={(e) =>
+                    setCeecLevel(
+                      e.target.value === 'all' ? 'all' : (Number(e.target.value) as CeecLevel)
+                    )
+                  }
+                  aria-label="選擇教育部單字級數"
+                  className="h-9 px-3 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-sky-700"
+                >
+                  <option value={3}>第 3 級（基礎進階）</option>
+                  <option value={4}>第 4 級（學測核心）</option>
+                  <option value={5}>第 5 級（學測高頻）</option>
+                  <option value={6}>第 6 級（分科進階）</option>
+                  <option value="all">3–6 級混合挑戰</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setCeecDrawTick((t) => t + 1)}
+                  className="h-9 px-2.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  換一組字
+                </button>
+              </div>
+            ) : null}
 
             <select
               value={topicHint}

@@ -160,7 +160,7 @@ export const STARTER_VOCABULARY: DictionaryEntry[] = [
     phoneticUS: '/ˌpɜːrsəˈvɪr/',
     phoneticUK: '/ˌpɜːsɪˈvɪə(r)/',
     cefrLevel: 'B2',
-    twHighSchoolLevel: 'Level 5 (學測高頻)',
+    twHighSchoolLevel: '教育部第 6 級 (Level 6 · 分科進階)',
     coreSummaryZh: '指面對困難或阻礙時仍「堅持不懈、鍥而不捨」，不及物動詞常接 in 或 with。',
     definitions: [
       {
@@ -208,7 +208,7 @@ export const STARTER_VOCABULARY: DictionaryEntry[] = [
     phoneticUS: '/æmˈbɪɡjuəs/',
     phoneticUK: '/æmˈbɪɡjuəs/',
     cefrLevel: 'B2',
-    twHighSchoolLevel: 'Level 5 (學測高頻)',
+    twHighSchoolLevel: '教育部第 4 級 (Level 4 · 學測核心)',
     coreSummaryZh: '形容語意、立場或結果「模稜兩可、有兩種以上解釋」，容易造成誤會。',
     definitions: [
       {
@@ -256,7 +256,7 @@ export const STARTER_VOCABULARY: DictionaryEntry[] = [
     phoneticUS: '/ˈæləkeɪt/',
     phoneticUK: '/ˈæləkeɪt/',
     cefrLevel: 'B2',
-    twHighSchoolLevel: 'Level 5 (學測高頻)',
+    twHighSchoolLevel: '教育部第 5 級 (Level 5 · 學測高頻)',
     coreSummaryZh: '指有計畫地將時間、金錢、資源或空間「分配、撥給」特定用途或對象。',
     definitions: [
       {
@@ -301,7 +301,7 @@ export const STARTER_VOCABULARY: DictionaryEntry[] = [
     phoneticUS: '/ˈfiːzəbl/',
     phoneticUK: '/ˈfiːzəbl/',
     cefrLevel: 'B2',
-    twHighSchoolLevel: 'Level 5 (學測高頻)',
+    twHighSchoolLevel: '教育部第 6 級 (Level 6 · 分科進階)',
     coreSummaryZh: '形容計畫、方案或構想在現實條件下「切實可行的、辦得到的」。',
     definitions: [
       {

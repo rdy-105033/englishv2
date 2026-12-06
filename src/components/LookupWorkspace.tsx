@@ -1,7 +1,8 @@
 import { AlertCircle, ArrowRight, Camera, Search, Sparkles } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
+import { isCeecEntryInDeck, searchCeecAutocomplete, type CeecVocabEntry } from '../utils/ceecIndex';
 import { getStatusLabelZh, isCardDue } from '../utils/srs';
 import { DictionaryEntryView } from './DictionaryEntryView';
 import { PhotoVocabScanner } from './PhotoVocabScanner';
@@ -44,37 +45,68 @@ export function LookupWorkspace({
 }: LookupWorkspaceProps) {
   const [searchInput, setSearchInput] = useState('');
   const [lookupTab, setLookupTab] = useState<'text' | 'photo'>('text');
+  const [isSuggestOpen, setIsSuggestOpen] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
 
   const dueCount = deck.filter((c) => isCardDue(c)).length;
   const masteredCount = deck.filter((c) => c.status === 'mastered').length;
   const savedCardForCurrent = deck.find(
     (c) => c.id === currentEntry.word.trim().toLowerCase()
   );
+  const deckIdSet = useMemo(() => new Set(deck.map((c) => c.id.toLowerCase())), [deck]);
+
+  const suggestions = useMemo(() => {
+    if (searchInput.trim().length < 2) return [];
+    return searchCeecAutocomplete(searchInput, 8);
+  }, [searchInput]);
+
+  function handleSelectSuggestion(entry: CeecVocabEntry) {
+    setSearchInput(entry.primaryWord);
+    setIsSuggestOpen(false);
+    setHighlightedIdx(-1);
+    onLookupWord(entry.primaryWord);
+  }
+
+  function handleInputKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (!isSuggestOpen || suggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightedIdx((prev) => (prev + 1) % suggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIdx((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+    } else if (e.key === 'Escape') {
+      setIsSuggestOpen(false);
+      setHighlightedIdx(-1);
+    } else if (e.key === 'Enter' && highlightedIdx >= 0 && suggestions[highlightedIdx]) {
+      e.preventDefault();
+      handleSelectSuggestion(suggestions[highlightedIdx]);
+    }
+  }
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!searchInput.trim() || isLoading) return;
+    setIsSuggestOpen(false);
+    setHighlightedIdx(-1);
     onLookupWord(searchInput.trim());
   }
 
   return (
     <div className="space-y-8">
-      {/* Hero Search Section */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 md:p-8 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
-          <div className="max-w-3xl">
-            <p className="text-xs font-medium text-slate-500 mb-2">
-              高中英文 7000 單字分級 · AI 語境例句解析 · 拍照辨識生字 · SM-2 記憶曲線排程
-            </p>
-            <h1 className="font-display-serif text-2xl md:text-3xl font-bold text-slate-900 tracking-tight text-balance">
-              把每一個查過的單字，真正轉化為考場上的長期記憶
+      {/* Compact Search Bar Card */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 md:p-6 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display-serif text-xl md:text-2xl font-bold text-slate-900 tracking-tight">
+              AI 英漢字典與生字辨識
             </h1>
-            <p className="mt-2 text-sm md:text-base text-slate-600 leading-relaxed">
-              輸入單字、或直接拍攝英文課本與考卷，由 AI 整理學測大考釋義、字根記憶法與例句，並一鍵加入間隔重複單字卡。
+            <p className="text-xs text-slate-500 mt-0.5">
+              對應教育部 3–6 級參考詞彙表，即時解析例句並加入間隔複習
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start shrink-0">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start sm:self-auto shrink-0">
             <button
               type="button"
               onClick={() => setLookupTab('text')}
@@ -104,17 +136,72 @@ export function LookupWorkspace({
 
         {lookupTab === 'text' ? (
           <>
-            <form onSubmit={handleSubmit} className="mt-6 flex flex-col sm:flex-row gap-3">
+            <form onSubmit={handleSubmit} className="mt-4 flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
+                  onChange={(e) => {
+                    setSearchInput(e.target.value);
+                    setIsSuggestOpen(true);
+                    setHighlightedIdx(-1);
+                  }}
+                  onFocus={() => setIsSuggestOpen(true)}
+                  onBlur={() => {
+                    setTimeout(() => setIsSuggestOpen(false), 120);
+                  }}
+                  onKeyDown={handleInputKeyDown}
                   placeholder="輸入英文單字或中文，例如：procrastinate、sustainable、同理心..."
                   aria-label="查詢英文單字或中文詞意"
+                  aria-autocomplete="list"
+                  aria-expanded={isSuggestOpen && suggestions.length > 0}
                   className="w-full h-11 pl-10 pr-4 text-sm text-slate-900 bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:bg-white focus:border-sky-700 focus:ring-2 focus:ring-sky-700/15 transition-colors"
                 />
+
+                {isSuggestOpen && suggestions.length > 0 ? (
+                  <ul
+                    role="listbox"
+                    aria-label="教育部 3–6 級字庫即時建議"
+                    className="absolute z-20 left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-lg shadow-lg divide-y divide-slate-100 overflow-hidden"
+                  >
+                    {suggestions.map((entry, idx) => {
+                      const inDeck = isCeecEntryInDeck(entry, deckIdSet);
+                      const isHighlighted = idx === highlightedIdx;
+                      return (
+                        <li key={entry.id} role="option" aria-selected={isHighlighted}>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectSuggestion(entry);
+                            }}
+                            className={`w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                              isHighlighted ? 'bg-sky-50' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-baseline gap-2.5 min-w-0">
+                              <span className="font-display-serif text-sm font-bold text-slate-900 truncate">
+                                {entry.displayWord}
+                              </span>
+                              <span className="font-mono-tabular text-xs text-slate-500 shrink-0">
+                                {entry.pos}
+                              </span>
+                            </div>
+                            <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
+                              第 {entry.level} 級
+                              {inDeck ? (
+                                <span className="text-emerald-700 font-semibold ml-1.5">
+                                  · 已收錄
+                                </span>
+                              ) : null}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
               </div>
               <button
                 type="submit"
@@ -219,12 +306,7 @@ export function LookupWorkspace({
         <aside className="lg:col-span-4 space-y-6">
           {/* Today's SRS Snapshot */}
           <section className="bg-white border border-slate-200 rounded-xl p-6 shadow-xs space-y-5">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">今日記憶排程概況</h2>
-              <p className="text-xs text-slate-500 mt-1">
-                依據遺忘曲線自動計算每日最佳複習時機
-              </p>
-            </div>
+            <h2 className="text-sm font-semibold text-slate-900">今日複習進度</h2>
 
             <div className="grid grid-cols-3 gap-3 py-4 border-y border-slate-200">
               <div>

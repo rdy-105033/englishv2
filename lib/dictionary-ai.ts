@@ -1,5 +1,6 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { DictionaryEntry } from '../src/types/vocabulary.ts';
+import { findCeecEntry, formatCeecLevelLabel } from '../src/utils/ceecIndex.ts';
 
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -201,7 +202,11 @@ export async function lookupWordWithAI(rawQuery: string): Promise<DictionaryEntr
   }
 
   const ai = getGeminiClient();
-  const prompt = `請為台灣高中生整理以下查詢詞彙的完整英漢學習字典條目：「${query}」`;
+  const preMatch = findCeecEntry(query);
+  const officialNote = preMatch
+    ? `\n官方參考詞彙表資訊：此字彙列於教育部 111 學年度高中英文參考詞彙表「${formatCeecLevelLabel(preMatch.level)}」（原表條目：${preMatch.displayWord} ${preMatch.pos}）。`
+    : '';
+  const prompt = `請為台灣高中生整理以下查詢詞彙的完整英漢學習字典條目：「${query}」${officialNote}`;
 
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -227,6 +232,11 @@ export async function lookupWordWithAI(rawQuery: string): Promise<DictionaryEntr
       const parsed = JSON.parse(rawText) as DictionaryEntry;
       if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
         throw new Error('AI 回傳格式不完整，請重新查詢。');
+      }
+
+      const officialMatch = findCeecEntry(parsed.word) ?? preMatch;
+      if (officialMatch) {
+        parsed.twHighSchoolLevel = formatCeecLevelLabel(officialMatch.level);
       }
 
       return parsed;

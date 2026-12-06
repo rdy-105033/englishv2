@@ -1,5 +1,6 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import type { ClozeQuizData, ImageScanResult } from '../src/types/vocabulary.ts';
+import { findCeecEntry, formatCeecLevelLabel } from '../src/utils/ceecIndex.ts';
 import { getGeminiClient, mapGeminiError } from './dictionary-ai.ts';
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -182,9 +183,17 @@ export async function scanImageVocabulary(params: {
     }
 
     const parsed = JSON.parse(rawText) as ImageScanResult;
+    const words = Array.isArray(parsed.words)
+      ? parsed.words.map((item) => {
+          const officialMatch = findCeecEntry(item.word);
+          return officialMatch
+            ? { ...item, twHighSchoolLevel: formatCeecLevelLabel(officialMatch.level) }
+            : item;
+        })
+      : [];
     return {
       detectedSummaryZh: parsed.detectedSummaryZh || '已完成圖片單字掃描。',
-      words: Array.isArray(parsed.words) ? parsed.words : [],
+      words,
     };
   } catch (error) {
     throw mapGeminiError(error);

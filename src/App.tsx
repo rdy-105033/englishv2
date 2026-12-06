@@ -161,28 +161,6 @@ export default function App() {
     saveDeck(nextDeck);
   }
 
-  function handleAddVocabPack(entries: DictionaryEntry[]): number {
-    const existingIds = new Set(deck.map((c) => c.id.toLowerCase()));
-    const additions = entries
-      .filter((entry) => !existingIds.has(entry.word.trim().toLowerCase()))
-      .map((entry) => createSrsCardFromEntry(entry));
-
-    if (additions.length === 0) return 0;
-
-    const nextDeck = [...additions, ...deck];
-    setDeck(nextDeck);
-    saveDeck(nextDeck);
-
-    const nextCache = { ...lookupCache };
-    for (const entry of entries) {
-      nextCache[entry.word.trim().toLowerCase()] = entry;
-    }
-    setLookupCache(nextCache);
-    saveLookupCache(nextCache);
-
-    return additions.length;
-  }
-
   async function handleBatchAddWords(
     words: string[]
   ): Promise<{ addedCount: number; failedWords: string[] }> {
@@ -237,23 +215,27 @@ export default function App() {
     }
 
     if (newEntries.length > 0) {
-      setLookupCache(nextCache);
-      saveLookupCache(nextCache);
+      setLookupCache((prev) => {
+        const merged = { ...prev, ...nextCache };
+        saveLookupCache(merged);
+        return merged;
+      });
 
-      const currentIds = new Set(deck.map((c) => c.id.toLowerCase()));
-      const additions: SrsCard[] = [];
-      for (const entry of newEntries) {
-        const id = entry.word.trim().toLowerCase();
-        if (!currentIds.has(id)) {
-          currentIds.add(id);
-          additions.push(createSrsCardFromEntry(entry));
+      setDeck((prevDeck) => {
+        const currentIds = new Set(prevDeck.map((c) => c.id.toLowerCase()));
+        const additions: SrsCard[] = [];
+        for (const entry of newEntries) {
+          const id = entry.word.trim().toLowerCase();
+          if (!currentIds.has(id)) {
+            currentIds.add(id);
+            additions.push(createSrsCardFromEntry(entry));
+          }
         }
-      }
-      if (additions.length > 0) {
-        const nextDeck = [...additions, ...deck];
-        setDeck(nextDeck);
+        if (additions.length === 0) return prevDeck;
+        const nextDeck = [...additions, ...prevDeck];
         saveDeck(nextDeck);
-      }
+        return nextDeck;
+      });
     }
 
     return { addedCount: newEntries.length, failedWords };
@@ -418,12 +400,13 @@ export default function App() {
               setCurrentEntry(entry);
               setActiveTab('lookup');
             }}
+            onLookupWord={(word) => handleLookupWord(word)}
+            onBatchAddWords={handleBatchAddWords}
             onDeleteCard={handleDeleteCard}
             onResetCard={handleResetCard}
             onUpdateNote={handleUpdateNote}
             onImportDeck={handleImportDeck}
             onRestoreStarterPack={handleRestoreStarterPack}
-            onAddVocabPack={handleAddVocabPack}
           />
         )}
       </main>
