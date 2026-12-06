@@ -1,4 +1,16 @@
-import { BookOpen, Download, RotateCcw, Search, Trash2, Upload, Volume2 } from 'lucide-react';
+import {
+  BookOpen,
+  Cloud,
+  CloudOff,
+  Download,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react';
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CardStatus, DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { CEEC_LEVEL_COUNTS } from '../utils/ceecIndex';
@@ -9,10 +21,18 @@ import {
   getStatusLabelZh,
   isCardDue,
 } from '../utils/srs';
+import type { CloudUserInfo } from '../utils/userCloudSync';
 import { CeecWordBankBrowser } from './CeecWordBankBrowser';
+import type { CloudSyncState } from './CloudSyncControl';
 
 interface WordbookWorkspaceProps {
   deck: SrsCard[];
+  cloudUser?: CloudUserInfo | null;
+  syncState?: CloudSyncState;
+  syncError?: string | null;
+  isSigningIn?: boolean;
+  onSignInCloud?: () => void;
+  onManualSync?: () => void;
   onInspectInDictionary: (entry: DictionaryEntry) => void;
   onLookupWord: (word: string) => void;
   onBatchAddWords: (words: string[]) => Promise<{ addedCount: number; failedWords: string[] }>;
@@ -28,6 +48,12 @@ type WordbookView = 'my-deck' | 'ceec-bank';
 
 export function WordbookWorkspace({
   deck,
+  cloudUser = null,
+  syncState = 'idle',
+  syncError = null,
+  isSigningIn = false,
+  onSignInCloud,
+  onManualSync,
   onInspectInDictionary,
   onLookupWord,
   onBatchAddWords,
@@ -253,11 +279,64 @@ export function WordbookWorkspace({
         </div>
 
         <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
-          <div className="space-y-1.5">
-            <h2 className="text-sm font-semibold text-slate-900">單字庫備份與詞庫管理</h2>
-            <p className="text-xs leading-relaxed text-slate-600">
-              學習進度儲存在瀏覽器本機空間，可隨時匯出備份檔案，或在其他裝置匯入接續複習。
-            </p>
+          <div className="space-y-2.5">
+            <h2 className="text-sm font-semibold text-slate-900">雲端跨裝置同步與備份</h2>
+            {cloudUser ? (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900 truncate">
+                    {syncState === 'syncing' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-700 shrink-0" />
+                    ) : syncState === 'error' ? (
+                      <CloudOff className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    )}
+                    <span className="truncate">{cloudUser.email || cloudUser.displayName}</span>
+                  </span>
+                  {onManualSync ? (
+                    <button
+                      type="button"
+                      disabled={syncState === 'syncing'}
+                      onClick={onManualSync}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-800 hover:underline shrink-0"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
+                      <span>同步</span>
+                    </button>
+                  ) : null}
+                </div>
+                <p className="text-[11px] text-emerald-800">
+                  單字卡與複習進度已自動與雲端即時同步，切換手機或電腦皆可接續複習。
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-xs leading-relaxed text-slate-600">
+                  目前資料儲存在本機瀏覽器。登入 Google 帳號即可跨手機與電腦即時同步單字卡與複習紀錄。
+                </p>
+                {onSignInCloud ? (
+                  <button
+                    type="button"
+                    disabled={isSigningIn}
+                    onClick={onSignInCloud}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-60 rounded-lg transition-colors"
+                  >
+                    {isSigningIn ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSigningIn ? '正在登入 Google...' : '登入 Google 帳號開啟雲端同步'}</span>
+                  </button>
+                ) : null}
+              </div>
+            )}
+            {syncError ? (
+              <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5 leading-relaxed">
+                {syncError}
+              </p>
+            ) : null}
           </div>
 
           {importFeedback ? (

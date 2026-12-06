@@ -126,6 +126,137 @@
         }
       },
       "required": ["wordKey", "originalQuery", "createdAt"]
+    },
+    "UserStudyProfile": {
+      "title": "UserStudyProfile",
+      "description": "Private per-user study statistics and streak state synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "totalReviews": {
+          "type": "integer",
+          "description": "Cumulative count of SRS reviews completed."
+        },
+        "streakDays": {
+          "type": "integer",
+          "description": "Consecutive active study days."
+        },
+        "lastStudyDate": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Local YYYY-MM-DD of most recent study session, or empty string."
+        },
+        "todayReviewCount": {
+          "type": "integer",
+          "description": "Reviews completed on todayDate."
+        },
+        "todayDate": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Local YYYY-MM-DD date string."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "totalReviews",
+        "streakDays",
+        "lastStudyDate",
+        "todayReviewCount",
+        "todayDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserWordCard": {
+      "title": "UserWordCard",
+      "description": "Private per-user SRS flashcard containing dictionary snapshot, SM-2 scheduling state, and personal study note.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cardId": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1
+        },
+        "entry": {
+          "type": "object",
+          "description": "Sanitized DictionaryEntry snapshot stored for offline/cross-device rendering."
+        },
+        "personalNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "cardCreatedAt": {
+          "type": "number",
+          "description": "Original client creation epoch milliseconds."
+        },
+        "easeFactor": {
+          "type": "number"
+        },
+        "intervalDays": {
+          "type": "number"
+        },
+        "repetitions": {
+          "type": "integer"
+        },
+        "lapses": {
+          "type": "integer"
+        },
+        "dueAt": {
+          "type": "number"
+        },
+        "lastReviewedAt": {
+          "type": "number",
+          "description": "Epoch ms of last review, or null if never reviewed."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "learning", "review", "mastered"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "cardId",
+        "entry",
+        "personalNote",
+        "cardCreatedAt",
+        "easeFactor",
+        "intervalDays",
+        "repetitions",
+        "lapses",
+        "dueAt",
+        "lastReviewedAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -136,6 +267,14 @@
     "/shared_query_aliases/{aliasKey}": {
       "schema": { "$ref": "#/entities/SharedQueryAlias" },
       "description": "Query alias mapping from Chinese or inflected query keys to canonical wordKey."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserStudyProfile" },
+      "description": "Owner-only study stats and streak profile keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/cards/{cardId}": {
+      "schema": { "$ref": "#/entities/UserWordCard" },
+      "description": "Owner-only personal SRS flashcards subcollection synced across devices."
     }
   }
 }

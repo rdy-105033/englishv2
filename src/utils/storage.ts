@@ -3,8 +3,50 @@ import type { DictionaryEntry, SrsCard, StudyStats } from '../types/vocabulary';
 import { createSrsCardFromEntry, DAY_MS, getLocalDateString } from './srs';
 
 const DECK_STORAGE_KEY = 'lexiatlas_srs_deck_v1';
+const DECK_TOUCHED_KEY = 'lexiatlas_deck_touched_v1';
 const STATS_STORAGE_KEY = 'lexiatlas_study_stats_v1';
 const CACHE_STORAGE_KEY = 'lexiatlas_ai_cache_v1';
+const AUTH_HINT_KEY = 'lexiatlas_auth_hint_v1';
+
+export function hasAuthSessionHint(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(AUTH_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setAuthSessionHint(active: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (active) {
+      window.localStorage.setItem(AUTH_HINT_KEY, '1');
+    } else {
+      window.localStorage.removeItem(AUTH_HINT_KEY);
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function isDeckUserModified(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(DECK_TOUCHED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markDeckUserModified(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DECK_TOUCHED_KEY, '1');
+  } catch {
+    // Ignore storage error
+  }
+}
 
 export function loadDeck(): SrsCard[] {
   if (typeof window === 'undefined') {

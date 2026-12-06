@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { CloudSyncControl, type CloudSyncState } from './components/CloudSyncControl';
 import type { LookupSourceType } from './components/DictionaryEntryView';
 import { LookupWorkspace } from './components/LookupWorkspace';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
@@ -12,13 +13,16 @@ import {
   updateStudyStatsOnReview,
 } from './utils/srs';
 import {
+  hasAuthSessionHint,
   loadDeck,
   loadLookupCache,
   loadStudyStats,
+  markDeckUserModified,
   saveDeck,
   saveLookupCache,
   saveStudyStats,
 } from './utils/storage';
+import type { CloudUserInfo } from './utils/userCloudSync';
 
 const SrsReviewWorkspace = lazy(() =>
   import('./components/SrsReviewWorkspace').then((m) => ({ default: m.SrsReviewWorkspace }))
@@ -46,6 +50,31 @@ function loadSharedCache() {
   return sharedCachePromise;
 }
 
+let userCloudSyncPromise: Promise<typeof import('./utils/userCloudSync')> | null = null;
+function loadUserCloudSync() {
+  if (!userCloudSyncPromise) {
+    userCloudSyncPromise = import('./utils/userCloudSync');
+  }
+  return userCloudSyncPromise;
+}
+
+function formatCloudSyncError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('Quota exceeded') || msg.includes('Free daily')) {
+    return '今日 Firestore 免費讀寫額度已達上限（將於太平洋時間午夜重置），本機紀錄仍安全保存。詳情可查看 Firebase Console：https://console.firebase.google.com/project/gen-lang-client-0785256738/firestore/databases/ai-studio-lexiatlasai-133a3a0c-52bd-4b7c-af9f-c6611df00c4a/data?openUpgradeDialog=true';
+  }
+  if (msg.includes('popup-closed-by-user')) {
+    return '已取消 Google 登入視窗。';
+  }
+  if (msg.includes('popup-blocked')) {
+    return '瀏覽器封鎖了 Google 登入視窗，請允許彈出視窗後再試一次。';
+  }
+  if (msg.includes('network-request-failed') || msg.includes('offline')) {
+    return '目前無法連線至雲端，已先保存於本機，恢復連線後將自動同步。';
+  }
+  return '雲端同步暫時失敗，已保留本機單字進度。';
+}
+
 function TabLoadingFallback() {
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3 animate-pulse">
@@ -71,12 +100,148 @@ export default function App() {
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
 
+  const [cloudUser, setCloudUser] = useState<CloudUserInfo | null>(null);
+  const [syncState, setSyncState] = useState<CloudSyncState>('idle');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
   const activeRequestIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const lookupCacheRef = useRef(lookupCache);
   lookupCacheRef.current = lookupCache;
+  const deckRef = useRef(deck);
+  deckRef.current = deck;
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
+  const knownCloudIdsRef = useRef<Set<string>>(new Set());
+  const noteSyncTimersRef = useRef<Map<string, number>>(new Map());
+  const authUnsubscribeRef = useRef<(() => void) | null>(null);
+  const cloudUnsubscribeRef = useRef<(() => void) | null>(null);
+  const cloudUserIdRef = useRef<string | null>(null);
+  cloudUserIdRef.current = cloudUser?.uid ?? null;
 
   const dueCount = deck.filter((c) => isCardDue(c)).length;
+
+  const ensureAuthListener = useCallback(async () => {
+    if (authUnsubscribeRef.current) return;
+    const syncMod = await loadUserCloudSync();
+    if (authUnsubscribeRef.current) return;
+    authUnsubscribeRef.current = syncMod.subscribeToAuth((nextUser) => {
+      setCloudUser(nextUser);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (hasAuthSessionHint()) {
+      void ensureAuthListener();
+    }
+    return () => {
+      authUnsubscribeRef.current?.();
+      authUnsubscribeRef.current = null;
+      cloudUnsubscribeRef.current?.();
+      cloudUnsubscribeRef.current = null;
+      for (const timer of noteSyncTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      noteSyncTimersRef.current.clear();
+    };
+  }, [ensureAuthListener]);
+
+  const startCloudSyncForUser = useCallback(async (uid: string) => {
+    cloudUnsubscribeRef.current?.();
+    cloudUnsubscribeRef.current = null;
+    setSyncState('syncing');
+    setSyncError(null);
+
+    try {
+      const syncMod = await loadUserCloudSync();
+      const { mergedDeck, mergedStats, knownCloudIds } =
+        await syncMod.reconcileCloudAccountOnSignIn(uid, deckRef.current, statsRef.current);
+
+      knownCloudIdsRef.current = knownCloudIds;
+      setDeck(mergedDeck);
+      saveDeck(mergedDeck);
+      setStats(mergedStats);
+      saveStudyStats(mergedStats);
+      setSyncState('synced');
+      setLastSyncedAt(Date.now());
+
+      cloudUnsubscribeRef.current = syncMod.subscribeToCloudSync(uid, {
+        onDeckSnapshot: (cloudCards, ids) => {
+          knownCloudIdsRef.current = ids;
+          setDeck(cloudCards);
+          saveDeck(cloudCards);
+          setSyncState('synced');
+          setLastSyncedAt(Date.now());
+        },
+        onStatsSnapshot: (cloudStats) => {
+          setStats(cloudStats);
+          saveStudyStats(cloudStats);
+          setLastSyncedAt(Date.now());
+        },
+        onError: (err) => {
+          setSyncState('error');
+          setSyncError(formatCloudSyncError(err));
+        },
+      });
+    } catch (err) {
+      setSyncState('error');
+      setSyncError(formatCloudSyncError(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!cloudUser?.uid) {
+      cloudUnsubscribeRef.current?.();
+      cloudUnsubscribeRef.current = null;
+      knownCloudIdsRef.current = new Set();
+      setSyncState('idle');
+      setSyncError(null);
+      return;
+    }
+    void startCloudSyncForUser(cloudUser.uid);
+  }, [cloudUser?.uid, startCloudSyncForUser]);
+
+  async function handleSignInCloud() {
+    setIsSigningIn(true);
+    setSyncError(null);
+    try {
+      await ensureAuthListener();
+      const syncMod = await loadUserCloudSync();
+      const signedUser = await syncMod.signInWithGoogleCloud();
+      setCloudUser(signedUser);
+    } catch (err) {
+      setSyncError(formatCloudSyncError(err));
+      setSyncState('error');
+    } finally {
+      setIsSigningIn(false);
+    }
+  }
+
+  async function handleSignOutCloud() {
+    for (const timer of noteSyncTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    noteSyncTimersRef.current.clear();
+    cloudUnsubscribeRef.current?.();
+    cloudUnsubscribeRef.current = null;
+    try {
+      const syncMod = await loadUserCloudSync();
+      await syncMod.signOutFromCloud();
+      setCloudUser(null);
+      setSyncState('idle');
+      setSyncError(null);
+      setLastSyncedAt(null);
+    } catch (err) {
+      setSyncError(formatCloudSyncError(err));
+    }
+  }
+
+  function handleManualSync() {
+    if (!cloudUser?.uid) return;
+    void startCloudSyncForUser(cloudUser.uid);
+  }
 
   // Hydrate high-capacity IndexedDB cache (up to 5,000 entries) & warm offline dictionary on idle
   useEffect(() => {
@@ -232,12 +397,21 @@ export default function App() {
       return next.slice(0, 8);
     });
 
-    setDeck((prevDeck) => {
-      if (!prevDeck.some((c) => c.id === canonicalKey)) return prevDeck;
-      const nextDeck = prevDeck.map((c) => (c.id === canonicalKey ? { ...c, entry } : c));
+    if (deckRef.current.some((c) => c.id === canonicalKey)) {
+      const nextDeck = deckRef.current.map((c) => (c.id === canonicalKey ? { ...c, entry } : c));
+      deckRef.current = nextDeck;
+      setDeck(nextDeck);
       saveDeck(nextDeck);
-      return nextDeck;
-    });
+
+      const uid = cloudUserIdRef.current;
+      if (uid && knownCloudIdsRef.current.has(canonicalKey)) {
+        void loadUserCloudSync().then((m) =>
+          m.cloudUpdateCardEntry(uid, canonicalKey, entry).catch((err) => {
+            setSyncError(formatCloudSyncError(err));
+          })
+        );
+      }
+    }
   }
 
   async function runStreamingLookup(
@@ -401,44 +575,129 @@ export default function App() {
     if (deck.some((c) => c.id === id)) {
       return;
     }
+    markDeckUserModified();
     const newCard = createSrsCardFromEntry(entry);
     const nextDeck = [newCard, ...deck];
     setDeck(nextDeck);
     saveDeck(nextDeck);
+
+    if (cloudUser?.uid) {
+      knownCloudIdsRef.current.add(id);
+      void loadUserCloudSync().then((m) =>
+        m.cloudCreateCard(cloudUser.uid, newCard).catch((err) => {
+          setSyncError(formatCloudSyncError(err));
+        })
+      );
+    }
   }
 
   function handleRateCard(cardId: string, rating: ReviewRating) {
+    markDeckUserModified();
     const now = Date.now();
-    const nextDeck = deck.map((c) => (c.id === cardId ? applySm2Review(c, rating, now) : c));
+    let ratedCard: SrsCard | null = null;
+    const nextDeck = deck.map((c) => {
+      if (c.id === cardId) {
+        ratedCard = applySm2Review(c, rating, now);
+        return ratedCard;
+      }
+      return c;
+    });
     setDeck(nextDeck);
     saveDeck(nextDeck);
 
     const nextStats = updateStudyStatsOnReview(stats, now);
     setStats(nextStats);
     saveStudyStats(nextStats);
+
+    if (cloudUser?.uid && ratedCard) {
+      const cardSnapshot = ratedCard;
+      const uid = cloudUser.uid;
+      void loadUserCloudSync().then((m) => {
+        const cardWrite = knownCloudIdsRef.current.has(cardId.toLowerCase())
+          ? m.cloudUpdateCardReview(uid, cardSnapshot)
+          : m.cloudCreateCard(uid, cardSnapshot).then(() => {
+              knownCloudIdsRef.current.add(cardId.toLowerCase());
+            });
+        void Promise.all([cardWrite, m.cloudUpdateStudyStats(uid, nextStats)]).catch((err) => {
+          setSyncError(formatCloudSyncError(err));
+        });
+      });
+    }
   }
 
   function handleUpdateNote(cardId: string, personalNote: string) {
+    markDeckUserModified();
     const nextDeck = deck.map((c) => (c.id === cardId ? { ...c, personalNote } : c));
     setDeck(nextDeck);
     saveDeck(nextDeck);
+
+    if (cloudUser?.uid) {
+      const uid = cloudUser.uid;
+      const existingTimer = noteSyncTimersRef.current.get(cardId);
+      if (existingTimer) {
+        window.clearTimeout(existingTimer);
+      }
+      // Debounce note saves (>= 1.2s) to avoid writing on every keystroke
+      const timer = window.setTimeout(() => {
+        noteSyncTimersRef.current.delete(cardId);
+        void loadUserCloudSync().then((m) =>
+          m.cloudUpdateCardNote(uid, cardId, personalNote).catch((err) => {
+            setSyncError(formatCloudSyncError(err));
+          })
+        );
+      }, 1200);
+      noteSyncTimersRef.current.set(cardId, timer);
+    }
   }
 
   function handleDeleteCard(cardId: string) {
+    markDeckUserModified();
+    const pendingTimer = noteSyncTimersRef.current.get(cardId);
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      noteSyncTimersRef.current.delete(cardId);
+    }
     const nextDeck = deck.filter((c) => c.id !== cardId);
     setDeck(nextDeck);
     saveDeck(nextDeck);
+
+    if (cloudUser?.uid) {
+      knownCloudIdsRef.current.delete(cardId.toLowerCase());
+      const uid = cloudUser.uid;
+      void loadUserCloudSync().then((m) =>
+        m.cloudDeleteCard(uid, cardId).catch((err) => {
+          setSyncError(formatCloudSyncError(err));
+        })
+      );
+    }
   }
 
   function handleResetCard(cardId: string) {
-    const nextDeck = deck.map((c) =>
-      c.id === cardId ? createSrsCardFromEntry(c.entry, c.personalNote) : c
-    );
+    markDeckUserModified();
+    let resetCard: SrsCard | null = null;
+    const nextDeck = deck.map((c) => {
+      if (c.id === cardId) {
+        resetCard = createSrsCardFromEntry(c.entry, c.personalNote);
+        return resetCard;
+      }
+      return c;
+    });
     setDeck(nextDeck);
     saveDeck(nextDeck);
+
+    if (cloudUser?.uid && resetCard) {
+      const cardSnapshot = resetCard;
+      const uid = cloudUser.uid;
+      void loadUserCloudSync().then((m) =>
+        m.cloudUpdateCardReview(uid, cardSnapshot).catch((err) => {
+          setSyncError(formatCloudSyncError(err));
+        })
+      );
+    }
   }
 
   function handleImportDeck(imported: SrsCard[]) {
+    markDeckUserModified();
     const map = new Map<string, SrsCard>();
     for (const c of deck) {
       map.set(c.id, c);
@@ -449,6 +708,15 @@ export default function App() {
     const merged = Array.from(map.values());
     setDeck(merged);
     saveDeck(merged);
+
+    if (cloudUser?.uid && imported.length > 0) {
+      const uid = cloudUser.uid;
+      void loadUserCloudSync().then((m) =>
+        m.cloudFullSyncCards(uid, imported, knownCloudIdsRef.current).catch((err) => {
+          setSyncError(formatCloudSyncError(err));
+        })
+      );
+    }
   }
 
   function handleRestoreStarterPack() {
@@ -457,9 +725,22 @@ export default function App() {
       (entry) => !existingIds.has(entry.word.toLowerCase())
     ).map((entry) => createSrsCardFromEntry(entry));
     if (additions.length === 0) return;
+    markDeckUserModified();
     const nextDeck = [...deck, ...additions];
     setDeck(nextDeck);
     saveDeck(nextDeck);
+
+    if (cloudUser?.uid) {
+      for (const c of additions) {
+        knownCloudIdsRef.current.add(c.id.toLowerCase());
+      }
+      const uid = cloudUser.uid;
+      void loadUserCloudSync().then((m) =>
+        m.cloudCreateCardsBatch(uid, additions).catch((err) => {
+          setSyncError(formatCloudSyncError(err));
+        })
+      );
+    }
   }
 
   async function handleBatchAddWords(
@@ -560,21 +841,35 @@ export default function App() {
         void saveEntriesToIndexedCache(idbItems);
       }
 
-      setDeck((prevDeck) => {
-        const currentIds = new Set(prevDeck.map((c) => c.id.toLowerCase()));
-        const additions: SrsCard[] = [];
-        for (const entry of newEntries) {
-          const id = entry.word.trim().toLowerCase();
-          if (!currentIds.has(id)) {
-            currentIds.add(id);
-            additions.push(createSrsCardFromEntry(entry));
-          }
+      const currentIds = new Set(deckRef.current.map((c) => c.id.toLowerCase()));
+      const batchAdditions: SrsCard[] = [];
+      for (const entry of newEntries) {
+        const id = entry.word.trim().toLowerCase();
+        if (!currentIds.has(id)) {
+          currentIds.add(id);
+          batchAdditions.push(createSrsCardFromEntry(entry));
         }
-        if (additions.length === 0) return prevDeck;
-        const nextDeck = [...additions, ...prevDeck];
+      }
+
+      if (batchAdditions.length > 0) {
+        markDeckUserModified();
+        const nextDeck = [...batchAdditions, ...deckRef.current];
+        deckRef.current = nextDeck;
+        setDeck(nextDeck);
         saveDeck(nextDeck);
-        return nextDeck;
-      });
+
+        const uid = cloudUserIdRef.current;
+        if (uid) {
+          for (const c of batchAdditions) {
+            knownCloudIdsRef.current.add(c.id.toLowerCase());
+          }
+          void loadUserCloudSync().then((m) =>
+            m.cloudCreateCardsBatch(uid, batchAdditions).catch((err) => {
+              setSyncError(formatCloudSyncError(err));
+            })
+          );
+        }
+      }
     }
 
     return { addedCount: newEntries.length, failedWords };
@@ -584,16 +879,30 @@ export default function App() {
     const wrongSet = new Set(wrongWords.map((w) => w.trim().toLowerCase()));
     const now = Date.now();
     let changed = false;
+    const penalizedCards: SrsCard[] = [];
     const nextDeck = deck.map((card) => {
       if (wrongSet.has(card.id.toLowerCase())) {
         changed = true;
-        return applySm2Review(card, 1, now);
+        const updated = applySm2Review(card, 1, now);
+        penalizedCards.push(updated);
+        return updated;
       }
       return card;
     });
     if (changed) {
+      markDeckUserModified();
       setDeck(nextDeck);
       saveDeck(nextDeck);
+      if (cloudUser?.uid && penalizedCards.length > 0) {
+        const uid = cloudUser.uid;
+        void loadUserCloudSync().then((m) => {
+          void Promise.all(
+            penalizedCards.map((c) => m.cloudUpdateCardReview(uid, c))
+          ).catch((err) => {
+            setSyncError(formatCloudSyncError(err));
+          });
+        });
+      }
     }
   }
 
@@ -662,8 +971,23 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Primary CTA (+ Optional PWA Install Action) */}
+          {/* Zone 3: Cloud Sync, Optional PWA Install & Primary CTA */}
           <div className="shrink-0 flex items-center gap-2">
+            <CloudSyncControl
+              user={cloudUser}
+              syncState={syncState}
+              syncError={syncError}
+              lastSyncedAt={lastSyncedAt}
+              cardCount={deck.length}
+              isSigningIn={isSigningIn}
+              onSignIn={() => {
+                void handleSignInCloud();
+              }}
+              onSignOut={() => {
+                void handleSignOutCloud();
+              }}
+              onManualSync={handleManualSync}
+            />
             <PWAInstallButton />
             <button
               type="button"
@@ -742,6 +1066,14 @@ export default function App() {
             ) : (
               <WordbookWorkspace
                 deck={deck}
+                cloudUser={cloudUser}
+                syncState={syncState}
+                syncError={syncError}
+                isSigningIn={isSigningIn}
+                onSignInCloud={() => {
+                  void handleSignInCloud();
+                }}
+                onManualSync={handleManualSync}
                 onInspectInDictionary={(entry) => {
                   setCurrentEntry(entry);
                   setLookupSource('local');

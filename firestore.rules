@@ -6,7 +6,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    function isValidId(id) {
+    function isValidUserId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidWordId(id) {
       return id is string && id.size() >= 1 && id.size() <= 80 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
@@ -18,12 +22,43 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
     function isValidMemoryHook(hook) {
       return hook is map
         && hook.keys().hasAll(['rootsAndAffixes', 'mnemonicZh'])
         && hook.keys().hasOnly(['rootsAndAffixes', 'mnemonicZh'])
         && hook.rootsAndAffixes is string && hook.rootsAndAffixes.size() <= 240
         && hook.mnemonicZh is string && hook.mnemonicZh.size() <= 320;
+    }
+
+    function isValidDictionaryFields(data) {
+      return data.word is string && data.word.size() >= 1 && data.word.size() <= 80
+        && data.phoneticUS is string && data.phoneticUS.size() <= 80
+        && data.phoneticUK is string && data.phoneticUK.size() <= 80
+        && data.cefrLevel is string && data.cefrLevel.size() <= 16
+        && data.twHighSchoolLevel is string && data.twHighSchoolLevel.size() <= 80
+        && data.coreSummaryZh is string && data.coreSummaryZh.size() >= 1 && data.coreSummaryZh.size() <= 360
+        && data.definitions is list && data.definitions.size() >= 1 && data.definitions.size() <= 6
+        && data.definitions[0] is map
+        && data.examples is list && data.examples.size() <= 4
+        && (data.examples.size() == 0 || data.examples[0] is map)
+        && isValidMemoryHook(data.memoryHook)
+        && data.wordFamily is list && data.wordFamily.size() <= 8
+        && (data.wordFamily.size() == 0 || data.wordFamily[0] is map)
+        && data.synonyms is list && data.synonyms.size() <= 8
+        && (data.synonyms.size() == 0 || data.synonyms[0] is string)
+        && data.confusables is list && data.confusables.size() <= 5
+        && (data.confusables.size() == 0 || data.confusables[0] is map)
+        && data.examTipZh is string && data.examTipZh.size() <= 420;
     }
 
     function isValidSharedEntry(data) {
@@ -37,44 +72,93 @@ service cloud.firestore {
         'coreSummaryZh', 'definitions', 'examples', 'memoryHook',
         'wordFamily', 'synonyms', 'confusables', 'examTipZh', 'createdAt', 'updatedAt'
       ])
-      && data.word is string && data.word.size() >= 1 && data.word.size() <= 80
-      && data.phoneticUS is string && data.phoneticUS.size() <= 80
-      && data.phoneticUK is string && data.phoneticUK.size() <= 80
-      && data.cefrLevel is string && data.cefrLevel.size() <= 16
-      && data.twHighSchoolLevel is string && data.twHighSchoolLevel.size() <= 80
-      && data.coreSummaryZh is string && data.coreSummaryZh.size() >= 1 && data.coreSummaryZh.size() <= 360
-      && data.definitions is list && data.definitions.size() >= 1 && data.definitions.size() <= 6
-      && data.definitions[0] is map
-      && data.examples is list && data.examples.size() <= 4
-      && (data.examples.size() == 0 || data.examples[0] is map)
-      && isValidMemoryHook(data.memoryHook)
-      && data.wordFamily is list && data.wordFamily.size() <= 8
-      && (data.wordFamily.size() == 0 || data.wordFamily[0] is map)
-      && data.synonyms is list && data.synonyms.size() <= 8
-      && (data.synonyms.size() == 0 || data.synonyms[0] is string)
-      && data.confusables is list && data.confusables.size() <= 5
-      && (data.confusables.size() == 0 || data.confusables[0] is map)
-      && data.examTipZh is string && data.examTipZh.size() <= 420
+      && isValidDictionaryFields(data)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    function isValidCardEntryMap(entry) {
+      return entry is map
+        && entry.keys().hasAll([
+          'word', 'phoneticUS', 'phoneticUK', 'cefrLevel', 'twHighSchoolLevel',
+          'coreSummaryZh', 'definitions', 'examples', 'memoryHook',
+          'wordFamily', 'synonyms', 'confusables', 'examTipZh'
+        ])
+        && entry.keys().hasOnly([
+          'word', 'phoneticUS', 'phoneticUK', 'cefrLevel', 'twHighSchoolLevel',
+          'coreSummaryZh', 'definitions', 'examples', 'memoryHook',
+          'wordFamily', 'synonyms', 'confusables', 'examTipZh'
+        ])
+        && isValidDictionaryFields(entry);
     }
 
     function isValidQueryAlias(data) {
       return data.keys().hasAll(['wordKey', 'originalQuery', 'createdAt'])
         && data.keys().hasOnly(['wordKey', 'originalQuery', 'createdAt'])
-        && isValidId(data.wordKey)
+        && isValidWordId(data.wordKey)
         && data.originalQuery is string && data.originalQuery.size() >= 1 && data.originalQuery.size() <= 80
         && data.createdAt is timestamp;
     }
 
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'totalReviews', 'streakDays', 'lastStudyDate',
+        'todayReviewCount', 'todayDate', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'totalReviews', 'streakDays', 'lastStudyDate',
+        'todayReviewCount', 'todayDate', 'createdAt', 'updatedAt'
+      ])
+      && isValidUserId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && data.totalReviews is int && data.totalReviews >= 0 && data.totalReviews <= 1000000
+      && data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 36500
+      && data.lastStudyDate is string && data.lastStudyDate.size() <= 16
+      && data.todayReviewCount is int && data.todayReviewCount >= 0 && data.todayReviewCount <= 10000
+      && data.todayDate is string && data.todayDate.size() >= 1 && data.todayDate.size() <= 16
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserCard(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'cardId', 'entry', 'personalNote', 'cardCreatedAt',
+        'easeFactor', 'intervalDays', 'repetitions', 'lapses',
+        'dueAt', 'lastReviewedAt', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'cardId', 'entry', 'personalNote', 'cardCreatedAt',
+        'easeFactor', 'intervalDays', 'repetitions', 'lapses',
+        'dueAt', 'lastReviewedAt', 'status', 'createdAt', 'updatedAt'
+      ])
+      && isValidUserId(data.ownerId)
+      && data.ownerId == userId
+      && data.ownerId == request.auth.uid
+      && data.cardId is string && data.cardId.size() >= 1 && data.cardId.size() <= 100
+      && isValidCardEntryMap(data.entry)
+      && data.personalNote is string && data.personalNote.size() <= 1000
+      && data.cardCreatedAt is number && data.cardCreatedAt >= 0
+      && data.easeFactor is number && data.easeFactor >= 1.0 && data.easeFactor <= 5.0
+      && data.intervalDays is number && data.intervalDays >= 0 && data.intervalDays <= 36500
+      && data.repetitions is int && data.repetitions >= 0 && data.repetitions <= 10000
+      && data.lapses is int && data.lapses >= 0 && data.lapses <= 10000
+      && data.dueAt is number && data.dueAt >= 0
+      && (data.lastReviewedAt == null || (data.lastReviewedAt is number && data.lastReviewedAt >= 0))
+      && data.status is string && data.status in ['new', 'learning', 'review', 'mastered']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Site-wide public bilingual dictionary cache
     match /shared_dictionary/{wordKey} {
-      allow get: if isValidId(wordKey);
+      allow get: if isValidWordId(wordKey);
       allow list: if false;
-      allow create: if isValidId(wordKey)
+      allow create: if isValidWordId(wordKey)
         && isValidSharedEntry(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isValidId(wordKey)
+      allow update: if isValidWordId(wordKey)
         && isValidSharedEntry(incoming())
         && incoming().word == existing().word
         && incoming().createdAt == existing().createdAt
@@ -87,14 +171,74 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Normalized query alias lookup table
     match /shared_query_aliases/{aliasKey} {
-      allow get: if isValidId(aliasKey);
+      allow get: if isValidWordId(aliasKey);
       allow list: if false;
-      allow create: if isValidId(aliasKey)
+      allow create: if isValidWordId(aliasKey)
         && isValidQueryAlias(incoming())
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/shared_dictionary/$(incoming().wordKey));
       allow update, delete: if false;
+    }
+
+    // Private per-user study profile & SRS flashcards
+    match /users/{userId} {
+      allow get: if isValidUserId(userId) && isVerifiedOwner(userId);
+      allow list: if false;
+      allow create: if isValidUserId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidUserId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalReviews', 'streakDays', 'lastStudyDate', 'todayReviewCount', 'todayDate', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /cards/{cardId} {
+        allow get: if isValidUserId(userId) && isValidWordId(cardId) && isVerifiedOwner(userId);
+        allow list: if isValidUserId(userId)
+          && isVerifiedOwner(userId)
+          && existing().ownerId == request.auth.uid;
+        allow create: if isValidUserId(userId)
+          && isValidWordId(cardId)
+          && isVerifiedOwner(userId)
+          && isValidUserCard(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+        allow update: if isValidUserId(userId)
+          && isValidWordId(cardId)
+          && isVerifiedOwner(userId)
+          && isValidUserCard(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().cardId == existing().cardId
+          && incoming().cardCreatedAt == existing().cardCreatedAt
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'easeFactor', 'intervalDays', 'repetitions', 'lapses',
+              'dueAt', 'lastReviewedAt', 'status', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['personalNote', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['entry', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'entry', 'personalNote', 'easeFactor', 'intervalDays', 'repetitions',
+              'lapses', 'dueAt', 'lastReviewedAt', 'status', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidUserId(userId) && isValidWordId(cardId) && isVerifiedOwner(userId);
+      }
     }
   }
 }
