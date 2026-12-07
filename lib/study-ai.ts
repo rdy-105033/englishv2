@@ -1,7 +1,12 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import type { ClozeQuizData, ImageScanResult } from '../src/types/vocabulary.ts';
 import { findCeecEntry, formatCeecLevelLabel } from '../src/utils/ceecIndex.ts';
-import { getGeminiClient, mapGeminiError } from './dictionary-ai.ts';
+import { getGeminiClient, runWithGeminiModelFallback } from './dictionary-ai.ts';
+
+const STUDY_MODEL_CANDIDATES = [
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+] as const;
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -164,15 +169,15 @@ export async function scanImageVocabulary(params: {
     },
   };
 
-  try {
+  return runWithGeminiModelFallback(STUDY_MODEL_CANDIDATES, async (candidate) => {
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: candidate.model,
       contents: { parts: [imagePart, textPart] },
       config: {
         responseMimeType: 'application/json',
         responseSchema: imageScanSchema,
         thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
+          thinkingLevel: candidate.thinkingLevel,
         },
       },
     });
@@ -195,9 +200,7 @@ export async function scanImageVocabulary(params: {
       detectedSummaryZh: parsed.detectedSummaryZh || '已完成圖片單字掃描。',
       words,
     };
-  } catch (error) {
-    throw mapGeminiError(error);
-  }
+  });
 }
 
 export async function generateClozeQuiz(params: {
@@ -233,15 +236,15 @@ ${params.topicHint ? `文章主題偏好：${params.topicHint}` : '文章主題�
 4. 每個答案在文章中所使用的詞形，必須與 wordBank 裡的字完全一致（讓學生能直接點選填入）。
 5. blanks 陣列須依 blankNumber 1 到 N 排列，每個詳解（explanationZh）用繁體中文點出「詞性線索」與「前後文語意」。`;
 
-  try {
+  return runWithGeminiModelFallback(STUDY_MODEL_CANDIDATES, async (candidate) => {
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: candidate.model,
       contents: prompt,
       config: {
         responseMimeType: 'application/json',
         responseSchema: clozeQuizSchema,
         thinkingConfig: {
-          thinkingLevel: ThinkingLevel.LOW,
+          thinkingLevel: candidate.thinkingLevel,
         },
       },
     });
@@ -256,7 +259,5 @@ ${params.topicHint ? `文章主題偏好：${params.topicHint}` : '文章主題�
       throw new Error('生成的測驗格式不完整，請重新出題。');
     }
     return parsed;
-  } catch (error) {
-    throw mapGeminiError(error);
-  }
+  });
 }

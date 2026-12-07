@@ -384,6 +384,218 @@ function buildLookupPrompt(query: string): string {
   return `為台灣高中生整理極簡精準英漢字典條目：「${query}」${officialNote}`;
 }
 
+const MODEL_CANDIDATES_FAST_FIRST = [
+  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+] as const;
+
+export interface GeminiErrorDetails {
+  status?: number;
+  apiStatus?: string;
+  message: string;
+  rawMessage: string;
+}
+
+export function extractGeminiErrorDetails(error: unknown): GeminiErrorDetails {
+  const errObj = (error && typeof error === 'object' ? error : {}) as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    message?: unknown;
+    error?: { code?: unknown; status?: unknown; message?: unknown };
+  };
+
+  let status: number | undefined;
+  for (const candidate of [errObj.status, errObj.statusCode, errObj.code, errObj.error?.code]) {
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 100) {
+      status = candidate;
+      break;
+    }
+  }
+
+  let apiStatus: string | undefined;
+  if (typeof errObj.error?.status === 'string') {
+    apiStatus = errObj.error.status.toUpperCase();
+  }
+
+  const rawMessage =
+    typeof errObj.message === 'string'
+      ? errObj.message
+      : error instanceof Error
+        ? error.message
+        : String(error ?? '');
+
+  let innerMessage = rawMessage;
+  let currentText = rawMessage.trim();
+
+  for (let depth = 0; depth < 3; depth++) {
+    if (!currentText.startsWith('{')) break;
+    try {
+      const parsed = JSON.parse(currentText) as {
+        code?: unknown;
+        status?: unknown;
+        message?: unknown;
+        error?: { code?: unknown; status?: unknown; message?: unknown };
+      };
+      const payload = parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed;
+      if (typeof payload.code === 'number' && !status) {
+        status = payload.code;
+      }
+      if (typeof payload.status === 'string' && !apiStatus) {
+        apiStatus = payload.status.toUpperCase();
+      }
+      if (typeof payload.message === 'string') {
+        innerMessage = payload.message;
+        currentText = payload.message.trim();
+        continue;
+      }
+    } catch {
+      break;
+    }
+    break;
+  }
+
+  if (!status) {
+    const codeMatch = rawMessage.match(/"code"\s*:\s*(\d{3})/);
+    if (codeMatch) {
+      status = Number(codeMatch[1]);
+    }
+  }
+
+  if (!apiStatus) {
+    const statusMatch = rawMessage.match(
+      /"status"\s*:\s*"(UNAVAILABLE|RESOURCE_EXHAUSTED|PERMISSION_DENIED|INVALID_ARGUMENT|NOT_FOUND|DEADLINE_EXCEEDED|INTERNAL|ABORTED|Service Unavailable)"/i
+    );
+    if (statusMatch) {
+      apiStatus = statusMatch[1].toUpperCase();
+    }
+  }
+
+  return {
+    status,
+    apiStatus,
+    message: innerMessage,
+    rawMessage,
+  };
+}
+
+export function isTransientGeminiError(error: unknown): boolean {
+  const { status, apiStatus, message, rawMessage } = extractGeminiErrorDetails(error);
+  if (
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return true;
+  }
+  if (
+    apiStatus === 'UNAVAILABLE' ||
+    apiStatus === 'RESOURCE_EXHAUSTED' ||
+    apiStatus === 'DEADLINE_EXCEEDED' ||
+    apiStatus === 'INTERNAL' ||
+    apiStatus === 'ABORTED' ||
+    apiStatus === 'SERVICE UNAVAILABLE'
+  ) {
+    return true;
+  }
+  const combined = `${message} ${rawMessage}`.toLowerCase();
+  return (
+    combined.includes('high demand') ||
+    combined.includes('service unavailable') ||
+    combined.includes('temporarily') ||
+    combined.includes('overloaded') ||
+    combined.includes('rate limit') ||
+    combined.includes('quota') ||
+    combined.includes('timed out') ||
+    combined.includes('timeout') ||
+    combined.includes('econnreset') ||
+    combined.includes('etimedout') ||
+    combined.includes('fetch failed') ||
+    combined.includes('socket') ||
+    combined.includes('ai 未回傳') ||
+    combined.includes('回傳格式不完整')
+  );
+}
+
+export function shouldFallbackToNextModel(error: unknown): boolean {
+  const { status, apiStatus } = extractGeminiErrorDetails(error);
+  if (
+    status === 403 ||
+    status === 404 ||
+    apiStatus === 'PERMISSION_DENIED' ||
+    apiStatus === 'NOT_FOUND'
+  ) {
+    return true;
+  }
+  return isTransientGeminiError(error);
+}
+
+function getRetryDelayMs(attempt: number): number {
+  const base = attempt === 0 ? 450 : 900;
+  return base + Math.floor(Math.random() * 250);
+}
+
+export async function runWithGeminiModelFallback<T>(
+  candidates: readonly { model: string; thinkingLevel: ThinkingLevel }[],
+  operation: (candidate: { model: string; thinkingLevel: ThinkingLevel }) => Promise<T>
+): Promise<T> {
+  let lastError: unknown;
+  let preferredTransientError: unknown;
+
+  for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+    const candidate = candidates[cIdx];
+    const maxAttempts = 2;
+    let tryNextModel = false;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await operation(candidate);
+      } catch (error) {
+        lastError = error;
+        const { status, apiStatus } = extractGeminiErrorDetails(error);
+
+        if (isTransientGeminiError(error)) {
+          preferredTransientError = error;
+          if (attempt + 1 < maxAttempts) {
+            await sleep(getRetryDelayMs(attempt));
+            continue;
+          }
+          tryNextModel = true;
+          break;
+        }
+
+        if (
+          status === 403 ||
+          status === 404 ||
+          apiStatus === 'PERMISSION_DENIED' ||
+          apiStatus === 'NOT_FOUND'
+        ) {
+          tryNextModel = true;
+          break;
+        }
+
+        if (shouldFallbackToNextModel(error)) {
+          tryNextModel = true;
+        }
+        break;
+      }
+    }
+
+    if (!tryNextModel) {
+      break;
+    }
+
+    if (cIdx + 1 < candidates.length) {
+      await sleep(250);
+    }
+  }
+
+  throw mapGeminiError(preferredTransientError ?? lastError);
+}
+
 export async function lookupWordWithAI(
   rawQuery: string,
   forceRefresh = false
@@ -414,64 +626,35 @@ export async function lookupWordWithAI(
   const ai = getGeminiClient();
   const prompt = buildLookupPrompt(query);
 
-  const modelCandidates = [
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-  ] as const;
+  return runWithGeminiModelFallback(MODEL_CANDIDATES_FAST_FIRST, async (candidate) => {
+    const response = await ai.models.generateContent({
+      model: candidate.model,
+      contents: prompt,
+      config: {
+        systemInstruction: SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        responseSchema: dictionarySchema,
+        thinkingConfig: {
+          thinkingLevel: candidate.thinkingLevel,
+        },
+      },
+    });
 
-  let lastError: unknown;
-  for (const candidate of modelCandidates) {
-    let shouldTryNextModel = false;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: candidate.model,
-          contents: prompt,
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            responseMimeType: 'application/json',
-            responseSchema: dictionarySchema,
-            thinkingConfig: {
-              thinkingLevel: candidate.thinkingLevel,
-            },
-          },
-        });
-
-        const rawText = response.text?.trim();
-        if (!rawText) {
-          throw new Error('AI 未回傳有效內容，請稍後再試。');
-        }
-
-        const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
-        if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
-          throw new Error('AI 回傳格式不完整，請重新查詢。');
-        }
-
-        setServerCache(cacheKey, parsed);
-        setServerCache(parsed.word.trim().toLowerCase(), parsed);
-
-        return parsed;
-      } catch (error) {
-        lastError = error;
-        const status = (error as { status?: number })?.status;
-        if (status === 403 || status === 404) {
-          shouldTryNextModel = true;
-          break;
-        }
-        if (status === 400) {
-          break;
-        }
-        if (attempt === 0) {
-          await sleep(400);
-        }
-      }
+    const rawText = response.text?.trim();
+    if (!rawText) {
+      throw new Error('AI 未回傳有效內容，請稍後再試。');
     }
-    if (!shouldTryNextModel) {
-      break;
-    }
-  }
 
-  throw mapGeminiError(lastError);
+    const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
+    if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
+      throw new Error('AI 回傳格式不完整，請重新查詢。');
+    }
+
+    setServerCache(cacheKey, parsed);
+    setServerCache(parsed.word.trim().toLowerCase(), parsed);
+
+    return parsed;
+  });
 }
 
 export async function streamLookupWordWithAI(
@@ -506,76 +689,56 @@ export async function streamLookupWordWithAI(
   const prompt = buildLookupPrompt(query);
   const preMatch = findCeecEntry(query);
 
-  const modelCandidates = [
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-  ] as const;
-
-  let lastError: unknown;
-  for (const candidate of modelCandidates) {
-    let shouldTryNextModel = false;
-    try {
-      const stream = await ai.models.generateContentStream({
-        model: candidate.model,
-        contents: prompt,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseSchema: dictionarySchema,
-          thinkingConfig: {
-            thinkingLevel: candidate.thinkingLevel,
-          },
+  return runWithGeminiModelFallback(MODEL_CANDIDATES_FAST_FIRST, async (candidate) => {
+    const stream = await ai.models.generateContentStream({
+      model: candidate.model,
+      contents: prompt,
+      config: {
+        systemInstruction: SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        responseSchema: dictionarySchema,
+        thinkingConfig: {
+          thinkingLevel: candidate.thinkingLevel,
         },
-      });
+      },
+    });
 
-      let accumulated = '';
-      let lastEmittedFingerprint = '';
+    let accumulated = '';
+    let lastEmittedFingerprint = '';
 
-      for await (const chunk of stream) {
-        const piece = chunk.text;
-        if (!piece) continue;
-        accumulated += piece;
+    for await (const chunk of stream) {
+      const piece = chunk.text;
+      if (!piece) continue;
+      accumulated += piece;
 
-        const partial = extractPartialDictionaryEntry(accumulated);
-        if (partial && partial.word) {
-          if (preMatch) {
-            partial.twHighSchoolLevel = formatCeecLevelLabel(preMatch.level);
-          }
-          const fingerprint = `${partial.word}|${partial.coreSummaryZh ?? ''}|${partial.definitions?.length ?? 0}|${partial.examples?.length ?? 0}|${partial.memoryHook ? 1 : 0}`;
-          if (fingerprint !== lastEmittedFingerprint) {
-            lastEmittedFingerprint = fingerprint;
-            onPartial(partial);
-          }
+      const partial = extractPartialDictionaryEntry(accumulated);
+      if (partial && partial.word) {
+        if (preMatch) {
+          partial.twHighSchoolLevel = formatCeecLevelLabel(preMatch.level);
+        }
+        const fingerprint = `${partial.word}|${partial.coreSummaryZh ?? ''}|${partial.definitions?.length ?? 0}|${partial.examples?.length ?? 0}|${partial.memoryHook ? 1 : 0}`;
+        if (fingerprint !== lastEmittedFingerprint) {
+          lastEmittedFingerprint = fingerprint;
+          onPartial(partial);
         }
       }
-
-      const rawText = accumulated.trim();
-      if (!rawText) {
-        throw new Error('AI 未回傳有效內容，請稍後再試。');
-      }
-
-      const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
-      if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
-        throw new Error('AI 回傳格式不完整，請重新查詢。');
-      }
-
-      setServerCache(cacheKey, parsed);
-      setServerCache(parsed.word.trim().toLowerCase(), parsed);
-
-      return parsed;
-    } catch (error) {
-      lastError = error;
-      const status = (error as { status?: number })?.status;
-      if (status === 403 || status === 404) {
-        shouldTryNextModel = true;
-      }
-      if (!shouldTryNextModel) {
-        break;
-      }
     }
-  }
 
-  throw mapGeminiError(lastError);
+    const rawText = accumulated.trim();
+    if (!rawText) {
+      throw new Error('AI 未回傳有效內容，請稍後再試。');
+    }
+
+    const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
+    if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
+      throw new Error('AI 回傳格式不完整，請重新查詢。');
+    }
+
+    setServerCache(cacheKey, parsed);
+    setServerCache(parsed.word.trim().toLowerCase(), parsed);
+
+    return parsed;
+  });
 }
 
 /**
@@ -613,11 +776,6 @@ export async function batchLookupWordsWithAI(rawWords: string[]): Promise<{
   }
 
   const ai = getGeminiClient();
-  const modelCandidates = [
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-  ] as const;
-
   const failedWords: string[] = [];
 
   // Process up to 8 words in a single merged AI call
@@ -635,62 +793,57 @@ export async function batchLookupWordsWithAI(rawWords: string[]): Promise<{
     const prompt = `請一次為以下 ${chunk.length} 個單字各產出一筆精簡高效率的高中英漢字典條目（依順序回傳 JSON 陣列，共 ${chunk.length} 筆）：\n${wordHints}`;
 
     let chunkSuccess = false;
-    let lastError: unknown;
+    let chunkError: unknown;
 
-    for (const candidate of modelCandidates) {
-      let shouldTryNextModel = false;
-      try {
-        const response = await ai.models.generateContent({
-          model: candidate.model,
-          contents: prompt,
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            responseMimeType: 'application/json',
-            responseSchema: batchDictionarySchema,
-            thinkingConfig: {
-              thinkingLevel: candidate.thinkingLevel,
+    try {
+      const parsedList = await runWithGeminiModelFallback(
+        MODEL_CANDIDATES_FAST_FIRST,
+        async (candidate) => {
+          const response = await ai.models.generateContent({
+            model: candidate.model,
+            contents: prompt,
+            config: {
+              systemInstruction: SYSTEM_INSTRUCTION,
+              responseMimeType: 'application/json',
+              responseSchema: batchDictionarySchema,
+              thinkingConfig: {
+                thinkingLevel: candidate.thinkingLevel,
+              },
             },
-          },
-        });
+          });
 
-        const rawText = response.text?.trim();
-        if (!rawText) {
-          throw new Error('AI 未回傳批次查詢結果。');
-        }
-        const parsedList = JSON.parse(rawText) as DictionaryEntry[];
-        if (!Array.isArray(parsedList) || parsedList.length === 0) {
-          throw new Error('批次查詢回傳格式不正確。');
-        }
-
-        parsedList.forEach((rawEntry, idx) => {
-          if (!rawEntry?.word || !Array.isArray(rawEntry.definitions) || rawEntry.definitions.length === 0) {
-            return;
+          const rawText = response.text?.trim();
+          if (!rawText) {
+            throw new Error('AI 未回傳批次查詢結果。');
           }
-          const originalWord = chunk[idx] ?? rawEntry.word;
-          const finalized = finalizeDictionaryEntry(rawEntry, originalWord);
-          const wordKey = finalized.word.trim().toLowerCase();
-          setServerCache(wordKey, finalized);
-          setServerCache(originalWord.toLowerCase(), finalized);
-          resolvedMap.set(wordKey, finalized);
-          resolvedMap.set(originalWord.toLowerCase(), finalized);
-        });
+          const list = JSON.parse(rawText) as DictionaryEntry[];
+          if (!Array.isArray(list) || list.length === 0) {
+            throw new Error('批次查詢回傳格式不正確。');
+          }
+          return list;
+        }
+      );
 
-        chunkSuccess = true;
-        break;
-      } catch (error) {
-        lastError = error;
-        const status = (error as { status?: number })?.status;
-        if (status === 403 || status === 404) {
-          shouldTryNextModel = true;
+      parsedList.forEach((rawEntry, idx) => {
+        if (!rawEntry?.word || !Array.isArray(rawEntry.definitions) || rawEntry.definitions.length === 0) {
+          return;
         }
-        if (!shouldTryNextModel) {
-          break;
-        }
-      }
+        const originalWord = chunk[idx] ?? rawEntry.word;
+        const finalized = finalizeDictionaryEntry(rawEntry, originalWord);
+        const wordKey = finalized.word.trim().toLowerCase();
+        setServerCache(wordKey, finalized);
+        setServerCache(originalWord.toLowerCase(), finalized);
+        resolvedMap.set(wordKey, finalized);
+        resolvedMap.set(originalWord.toLowerCase(), finalized);
+      });
+
+      chunkSuccess = true;
+    } catch (error) {
+      chunkError = error;
     }
 
-    if (!chunkSuccess && lastError && resolvedMap.size === 0) {
-      throw mapGeminiError(lastError);
+    if (!chunkSuccess && chunkError && resolvedMap.size === 0) {
+      throw chunkError;
     }
 
     for (const w of chunk) {
@@ -717,22 +870,59 @@ export async function batchLookupWordsWithAI(rawWords: string[]): Promise<{
 }
 
 export function mapGeminiError(lastError: unknown): Error & { statusCode?: number } {
-  const message = lastError instanceof Error ? lastError.message : 'AI 處理時發生未知錯誤，請稍後再試。';
-  const err = new Error(message) as Error & { statusCode?: number };
-  const upstreamStatus = (lastError as { status?: number })?.status;
-  if (upstreamStatus === 403 || message.includes('PERMISSION_DENIED')) {
+  const { status, apiStatus, message, rawMessage } = extractGeminiErrorDetails(lastError);
+  const combined = `${message} ${rawMessage}`;
+  const err = new Error('AI 查詢暫時無法完成，請稍後再試。') as Error & { statusCode?: number };
+
+  if (status === 403 || apiStatus === 'PERMISSION_DENIED' || combined.includes('PERMISSION_DENIED')) {
     err.statusCode = 403;
     err.message = 'AI 服務權限遭拒，請檢查系統環境變數設定。';
-  } else if (upstreamStatus === 429 || message.includes('RESOURCE_EXHAUSTED')) {
+  } else if (
+    status === 429 ||
+    apiStatus === 'RESOURCE_EXHAUSTED' ||
+    combined.includes('RESOURCE_EXHAUSTED')
+  ) {
     err.statusCode = 429;
     err.message = '目前 AI 請求頻率較高，請稍候幾秒後再試。';
-  } else if (upstreamStatus === 400 && message.includes('API_KEY')) {
+  } else if (
+    status === 503 ||
+    apiStatus === 'UNAVAILABLE' ||
+    apiStatus === 'SERVICE UNAVAILABLE' ||
+    /high demand|service unavailable|UNAVAILABLE/i.test(combined)
+  ) {
+    err.statusCode = 503;
+    err.message =
+      'Gemini AI 服務目前處於使用尖峰而暫時壅塞，已自動重試並切換備援模型仍忙碌中，請稍候幾秒後再試。';
+  } else if (
+    status === 504 ||
+    status === 408 ||
+    apiStatus === 'DEADLINE_EXCEEDED' ||
+    /timeout|timed out/i.test(combined)
+  ) {
+    err.statusCode = 504;
+    err.message = 'AI 回應時間逾時，請稍候再試一次。';
+  } else if (status === 400 && combined.includes('API_KEY')) {
     err.statusCode = 400;
     err.message = 'API 金鑰格式無效，請確認設定是否正確。';
+  } else if (status === 404 || apiStatus === 'NOT_FOUND') {
+    err.statusCode = 502;
+    err.message = '目前 AI 模型暫時無法使用，請稍後再試。';
+  } else if (status === 500 || status === 502 || apiStatus === 'INTERNAL') {
+    err.statusCode = 502;
+    err.message = 'Gemini AI 服務暫時異常，請稍候再試一次。';
   } else if ((lastError as { statusCode?: number })?.statusCode) {
     err.statusCode = (lastError as { statusCode?: number }).statusCode;
+    err.message =
+      message && !message.trim().startsWith('{') && !combined.includes('"error"')
+        ? message
+        : 'AI 查詢暫時無法完成，請稍後再試。';
   } else {
     err.statusCode = 502;
+    err.message =
+      message && !message.trim().startsWith('{') && !combined.includes('"error"')
+        ? message
+        : 'AI 查詢暫時無法完成，請稍後再試。';
   }
+
   return err;
 }
