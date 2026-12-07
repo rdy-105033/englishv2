@@ -25,6 +25,7 @@ import type { CardStatus, DictionaryEntry, SrsCard, StudyStats } from '../types/
 import { toSafeWordKey } from './sharedCache';
 import { getLocalDateString } from './srs';
 import { isDeckUserModified, setAuthSessionHint } from './storage';
+import { normalizeTags } from './tags';
 
 const USERS_COLLECTION = 'users';
 const CARDS_SUBCOLLECTION = 'cards';
@@ -157,7 +158,7 @@ function buildCreateCardPayload(card: SrsCard, ownerId: string) {
     cardId: clampStr(card.id, 100) || card.entry.word.trim().toLowerCase().slice(0, 100),
     entry: sanitizeCardEntry(card.entry),
     personalNote: clampStr(card.personalNote, 1000),
-    tags: Array.isArray(card.tags) ? card.tags.slice(0, 10).map((t) => clampStr(t, 40)).filter(Boolean) : [],
+    tags: normalizeTags(card.tags),
     cardCreatedAt: clampNum(card.createdAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
     easeFactor: clampNum(card.easeFactor, 1.0, 5.0, 2.5),
     intervalDays: clampNum(card.intervalDays, 0, 36500, 0),
@@ -212,7 +213,7 @@ function parseCloudCardDoc(data: Record<string, unknown>): SrsCard | null {
     id: data.cardId,
     entry,
     personalNote: typeof data.personalNote === 'string' ? data.personalNote : '',
-    tags: Array.isArray(data.tags) ? data.tags.map((t) => String(t)) : [],
+    tags: Array.isArray(data.tags) ? normalizeTags(data.tags.map((t) => String(t))) : [],
     createdAt: typeof data.cardCreatedAt === 'number' ? data.cardCreatedAt : Date.now(),
     easeFactor: typeof data.easeFactor === 'number' ? data.easeFactor : 2.5,
     intervalDays: typeof data.intervalDays === 'number' ? data.intervalDays : 0,
@@ -255,6 +256,13 @@ function pickMoreRecentCard(localCard: SrsCard, cloudCard: SrsCard): {
   }
   if (localCard.personalNote.length !== cloudCard.personalNote.length) {
     return localCard.personalNote.length > cloudCard.personalNote.length
+      ? { winner: localCard, source: 'local' }
+      : { winner: cloudCard, source: 'cloud' };
+  }
+  const localTagCount = Array.isArray(localCard.tags) ? localCard.tags.length : 0;
+  const cloudTagCount = Array.isArray(cloudCard.tags) ? cloudCard.tags.length : 0;
+  if (localTagCount !== cloudTagCount) {
+    return localTagCount > cloudTagCount
       ? { winner: localCard, source: 'local' }
       : { winner: cloudCard, source: 'cloud' };
   }
@@ -427,6 +435,7 @@ export async function reconcileCloudAccountOnSignIn(
         batch.update(cardRef, {
           entry: sanitizeCardEntry(op.card.entry),
           personalNote: clampStr(op.card.personalNote, 1000),
+          tags: normalizeTags(op.card.tags),
           easeFactor: clampNum(op.card.easeFactor, 1.0, 5.0, 2.5),
           intervalDays: clampNum(op.card.intervalDays, 0, 36500, 0),
           repetitions: clampInt(op.card.repetitions, 0, 10000, 0),
@@ -658,6 +667,7 @@ export async function cloudFullSyncCards(
         batch.update(ref, {
           entry: sanitizeCardEntry(card.entry),
           personalNote: clampStr(card.personalNote, 1000),
+          tags: normalizeTags(card.tags),
           easeFactor: clampNum(card.easeFactor, 1.0, 5.0, 2.5),
           intervalDays: clampNum(card.intervalDays, 0, 36500, 0),
           repetitions: clampInt(card.repetitions, 0, 10000, 0),
@@ -720,10 +730,36 @@ export async function cloudUpdateCardTags(
   const path = `${USERS_COLLECTION}/${uid}/${CARDS_SUBCOLLECTION}/${docId}`;
   try {
     await updateDoc(doc(db, USERS_COLLECTION, uid, CARDS_SUBCOLLECTION, docId), {
-      tags: tags.slice(0, 10).map((t) => clampStr(t, 40)).filter(Boolean),
+      tags: normalizeTags(tags),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function cloudBatchUpdateCardTags(
+  uid: string,
+  updates: Array<{ cardId: string; tags: string[] }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  const cardsPath = `${USERS_COLLECTION}/${uid}/${CARDS_SUBCOLLECTION}`;
+  for (let i = 0; i < updates.length; i += 400) {
+    const chunk = updates.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const docId = toSafeWordKey(item.cardId);
+      if (!docId) continue;
+      const ref = doc(db, USERS_COLLECTION, uid, CARDS_SUBCOLLECTION, docId);
+      batch.update(ref, {
+        tags: normalizeTags(item.tags),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, cardsPath);
+    }
   }
 }

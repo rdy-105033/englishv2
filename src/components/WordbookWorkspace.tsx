@@ -1,17 +1,24 @@
 import {
   BookOpen,
+  Check,
+  CheckSquare,
   Cloud,
   CloudOff,
   Download,
+  Edit3,
+  FolderCog,
   Loader2,
+  Play,
   RefreshCw,
   RotateCcw,
   Search,
+  Tag,
   Trash2,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
-import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { CardStatus, DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { CEEC_LEVEL_COUNTS } from '../utils/ceecIndex';
 import { speakEnglish } from '../utils/speech';
@@ -21,9 +28,20 @@ import {
   getStatusLabelZh,
   isCardDue,
 } from '../utils/srs';
+import {
+  extractDeckTagSummaries,
+  isCardUntagged,
+  MAX_TAG_LENGTH,
+  mergeCardTags,
+  normalizeTagName,
+  normalizeTags,
+  removeCardTag,
+} from '../utils/tags';
 import type { CloudUserInfo } from '../utils/userCloudSync';
+import { CardTagEditor, TargetTagPicker } from './CardTagEditor';
 import { CeecWordBankBrowser } from './CeecWordBankBrowser';
 import type { CloudSyncState } from './CloudSyncControl';
+import type { ReviewCategoryScope } from './SrsReviewWorkspace';
 
 interface WordbookWorkspaceProps {
   deck: SrsCard[];
@@ -31,19 +49,30 @@ interface WordbookWorkspaceProps {
   syncState?: CloudSyncState;
   syncError?: string | null;
   isSigningIn?: boolean;
+  initialOpenTagManager?: boolean;
+  onConsumeOpenTagManager?: () => void;
   onSignInCloud?: () => void;
   onManualSync?: () => void;
   onInspectInDictionary: (entry: DictionaryEntry) => void;
   onLookupWord: (word: string) => void;
-  onBatchAddWords: (words: string[]) => Promise<{ addedCount: number; failedWords: string[] }>;
+  onBatchAddWords: (
+    words: string[],
+    initialTags?: string[]
+  ) => Promise<{ addedCount: number; failedWords: string[] }>;
   onDeleteCard: (cardId: string) => void;
   onResetCard: (cardId: string) => void;
   onUpdateNote: (cardId: string, note: string) => void;
+  onUpdateCardTags?: (cardId: string, tags: string[]) => void;
+  onBatchUpdateCardTags?: (updates: Array<{ cardId: string; tags: string[] }>) => void;
+  onRenameGlobalTag?: (oldTag: string, newTag: string) => void;
+  onDeleteGlobalTag?: (tagToDelete: string) => void;
+  onStartReviewCategory?: (category: ReviewCategoryScope) => void;
   onImportDeck: (cards: SrsCard[]) => void;
   onRestoreStarterPack: () => void;
 }
 
 type FilterOption = 'all' | 'due' | CardStatus;
+type TagFilterOption = 'all' | '__untagged__' | string;
 type WordbookView = 'my-deck' | 'ceec-bank';
 
 export function WordbookWorkspace({
@@ -52,6 +81,8 @@ export function WordbookWorkspace({
   syncState = 'idle',
   syncError = null,
   isSigningIn = false,
+  initialOpenTagManager = false,
+  onConsumeOpenTagManager,
   onSignInCloud,
   onManualSync,
   onInspectInDictionary,
@@ -60,20 +91,62 @@ export function WordbookWorkspace({
   onDeleteCard,
   onResetCard,
   onUpdateNote,
+  onUpdateCardTags,
+  onBatchUpdateCardTags,
+  onRenameGlobalTag,
+  onDeleteGlobalTag,
+  onStartReviewCategory,
   onImportDeck,
   onRestoreStarterPack,
 }: WordbookWorkspaceProps) {
   const [viewMode, setViewMode] = useState<WordbookView>('my-deck');
   const [filter, setFilter] = useState<FilterOption>('all');
+  const [tagFilter, setTagFilter] = useState<TagFilterOption>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCardId, setSelectedCardId] = useState<string | null>(deck[0]?.id ?? null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+
+  // Batch tagging state
+  const [isBatchMode, setIsBatchMode] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
+  const [batchTargetTag, setBatchTargetTag] = useState('');
+  const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
+
+  // Tag Manager modal state
+  const [isTagManagerOpen, setIsTagManagerOpen] = useState(false);
+  const [editingTagName, setEditingTagName] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (initialOpenTagManager) {
+      setViewMode('my-deck');
+      setIsTagManagerOpen(true);
+      onConsumeOpenTagManager?.();
+    }
+  }, [initialOpenTagManager, onConsumeOpenTagManager]);
 
   const now = Date.now();
   const dueCount = deck.filter((c) => isCardDue(c, now)).length;
   const learningCount = deck.filter((c) => c.status === 'learning' || c.status === 'review').length;
   const masteredCount = deck.filter((c) => c.status === 'mastered').length;
+
+  const tagSummaries = useMemo(() => extractDeckTagSummaries(deck, now), [deck, now]);
+  const availableTagNames = useMemo(() => tagSummaries.map((t) => t.name), [tagSummaries]);
+  const untaggedCount = useMemo(() => deck.filter((c) => isCardUntagged(c)).length, [deck]);
+
+  // Reset tag filter if the active custom tag was deleted or renamed away
+  useEffect(() => {
+    if (
+      tagFilter !== 'all' &&
+      tagFilter !== '__untagged__' &&
+      !availableTagNames.includes(tagFilter)
+    ) {
+      setTagFilter('all');
+    }
+  }, [availableTagNames, tagFilter]);
 
   const forecast = useMemo(() => get7DayForecast(deck, now), [deck, now]);
   const maxForecastCount = Math.max(1, ...forecast.map((d) => d.count));
@@ -87,17 +160,76 @@ export function WordbookWorkspace({
         } else if (filter !== 'all') {
           if (card.status !== filter) return false;
         }
+
+        if (tagFilter === '__untagged__') {
+          if (!isCardUntagged(card)) return false;
+        } else if (tagFilter !== 'all') {
+          if (!normalizeTags(card.tags).includes(tagFilter)) return false;
+        }
+
         if (!q) return true;
         const wordMatch = card.entry.word.toLowerCase().includes(q);
         const zhMatch = card.entry.definitions.some((d) => d.meaningZh.toLowerCase().includes(q));
         const noteMatch = card.personalNote.toLowerCase().includes(q);
-        return wordMatch || zhMatch || noteMatch;
+        const tagMatch = normalizeTags(card.tags).some((t) => t.toLowerCase().includes(q));
+        return wordMatch || zhMatch || noteMatch || tagMatch;
       })
       .sort((a, b) => a.dueAt - b.dueAt);
-  }, [deck, filter, now, searchQuery]);
+  }, [deck, filter, tagFilter, now, searchQuery]);
 
   const selectedCard =
     deck.find((c) => c.id === selectedCardId) ?? filteredDeck[0] ?? null;
+
+  const batchSelectedSet = useMemo(() => new Set(batchSelectedIds), [batchSelectedIds]);
+
+  function toggleBatchSelect(cardId: string) {
+    setBatchSelectedIds((prev) =>
+      prev.includes(cardId) ? prev.filter((id) => id !== cardId) : [...prev, cardId]
+    );
+  }
+
+  function handleSelectAllVisible() {
+    const visibleIds = filteredDeck.map((c) => c.id);
+    const allSelected =
+      visibleIds.length > 0 && visibleIds.every((id) => batchSelectedSet.has(id));
+    if (allSelected) {
+      setBatchSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setBatchSelectedIds(Array.from(new Set([...batchSelectedIds, ...visibleIds])));
+    }
+  }
+
+  function handleApplyBatchTag(action: 'add' | 'remove') {
+    const cleanTag = normalizeTagName(batchTargetTag);
+    if (!cleanTag || batchSelectedIds.length === 0 || !onBatchUpdateCardTags) return;
+
+    const updates: Array<{ cardId: string; tags: string[] }> = [];
+    for (const card of deck) {
+      if (!batchSelectedSet.has(card.id)) continue;
+      const current = normalizeTags(card.tags);
+      const next =
+        action === 'add' ? mergeCardTags(current, [cleanTag]) : removeCardTag(current, cleanTag);
+      if (JSON.stringify(current) !== JSON.stringify(next)) {
+        updates.push({ cardId: card.id, tags: next });
+      }
+    }
+
+    if (updates.length > 0) {
+      onBatchUpdateCardTags(updates);
+      setBatchFeedback(
+        action === 'add'
+          ? `已為 ${updates.length} 張單字卡加上「${cleanTag}」標籤。`
+          : `已從 ${updates.length} 張單字卡移除「${cleanTag}」標籤。`
+      );
+    } else {
+      setBatchFeedback(
+        action === 'add'
+          ? `所選單字卡皆已包含「${cleanTag}」標籤。`
+          : `所選單字卡原本即無「${cleanTag}」標籤。`
+      );
+    }
+    setBatchSelectedIds([]);
+  }
 
   function handleExportJson() {
     const payload = JSON.stringify(deck, null, 2);
@@ -146,7 +278,7 @@ export function WordbookWorkspace({
             個人單字庫與教育部 3–6 級字庫
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            管理您的 SM-2 記憶卡排程，或瀏覽 111 課綱官方第 3–6 級完整參考詞彙表
+            管理您的 SM-2 記憶卡排程與分類標籤，或瀏覽 111 課綱官方第 3–6 級完整參考詞彙表
           </p>
         </div>
 
@@ -179,6 +311,7 @@ export function WordbookWorkspace({
       {viewMode === 'ceec-bank' ? (
         <CeecWordBankBrowser
           deck={deck}
+          availableTags={availableTagNames}
           onLookupWord={onLookupWord}
           onBatchAddWords={onBatchAddWords}
         />
@@ -307,13 +440,13 @@ export function WordbookWorkspace({
                   ) : null}
                 </div>
                 <p className="text-[11px] text-emerald-800">
-                  單字卡與複習進度已自動與雲端即時同步，切換手機或電腦皆可接續複習。
+                  單字卡、標籤分類與複習進度已與雲端即時同步，切換裝置皆可接續複習。
                 </p>
               </div>
             ) : (
               <div className="space-y-2">
                 <p className="text-xs leading-relaxed text-slate-600">
-                  目前資料儲存在本機瀏覽器。登入 Google 帳號即可跨手機與電腦即時同步單字卡與複習紀錄。
+                  目前資料儲存在本機瀏覽器。登入 Google 帳號即可跨手機與電腦即時同步單字卡與分類標籤。
                 </p>
                 {onSignInCloud ? (
                   <button
@@ -395,23 +528,53 @@ export function WordbookWorkspace({
 
       {/* Wordbook Filter & Table + Inspector */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex flex-col gap-3">
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜尋已收錄的英文單字、中文解釋或個人筆記..."
-                className="w-full h-10 pl-9 pr-4 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-sky-700"
-              />
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜尋單字、中文解釋、筆記或標籤名稱..."
+                  className="w-full h-10 pl-9 pr-4 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-sky-700"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBatchMode((v) => !v);
+                    setBatchSelectedIds([]);
+                    setBatchFeedback(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-10 px-3 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                    isBatchMode
+                      ? 'bg-sky-700 text-white border-sky-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>批次歸類</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsTagManagerOpen(true)}
+                  className="inline-flex items-center gap-1.5 h-10 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <FolderCog className="w-3.5 h-3.5 text-sky-700" />
+                  <span>管理標籤</span>
+                </button>
+              </div>
             </div>
 
+            {/* Status Filter Row */}
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
               {(
                 [
-                  { id: 'all', label: '全部' },
+                  { id: 'all', label: '全部狀態' },
                   { id: 'due', label: '待複習' },
                   { id: 'new', label: '新單字' },
                   { id: 'learning', label: '加強記憶' },
@@ -433,7 +596,127 @@ export function WordbookWorkspace({
                 </button>
               ))}
             </div>
+
+            {/* Tag Category Filter Row */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 mr-1">
+                  <Tag className="w-3.5 h-3.5 text-sky-700" />
+                  <span>分類：</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTagFilter('all')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    tagFilter === 'all'
+                      ? 'bg-sky-700 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTagFilter('__untagged__')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    tagFilter === '__untagged__'
+                      ? 'bg-sky-700 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  未分類 <span className="font-mono-tabular opacity-80">({untaggedCount})</span>
+                </button>
+                {tagSummaries.map((tag) => (
+                  <button
+                    key={tag.name}
+                    type="button"
+                    onClick={() => setTagFilter(tag.name)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      tagFilter === tag.name
+                        ? 'bg-sky-700 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tag.name}{' '}
+                    <span className="font-mono-tabular opacity-80">({tag.totalCount})</span>
+                  </button>
+                ))}
+              </div>
+
+              {onStartReviewCategory && tagFilter !== 'all' && filteredDeck.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onStartReviewCategory(tagFilter)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Play className="w-3 h-3" />
+                  <span>複習此分類</span>
+                </button>
+              ) : null}
+            </div>
           </div>
+
+          {/* Batch Tagging Action Strip */}
+          {isBatchMode ? (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleSelectAllVisible}
+                    className="font-semibold text-sky-800 hover:underline"
+                  >
+                    {filteredDeck.length > 0 &&
+                    filteredDeck.every((c) => batchSelectedSet.has(c.id))
+                      ? '取消全選目前列表'
+                      : `全選目前顯示 (${filteredDeck.length})`}
+                  </button>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-700 font-mono-tabular">
+                    已選取 {batchSelectedIds.length} 張單字卡
+                  </span>
+                </div>
+                {batchSelectedIds.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setBatchSelectedIds([])}
+                    className="text-slate-500 hover:text-slate-800"
+                  >
+                    清除選取
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <TargetTagPicker
+                  value={batchTargetTag}
+                  availableTags={availableTagNames}
+                  onChange={setBatchTargetTag}
+                  label="選擇要套用的標籤"
+                />
+                <button
+                  type="button"
+                  disabled={!batchTargetTag.trim() || batchSelectedIds.length === 0}
+                  onClick={() => handleApplyBatchTag('add')}
+                  className="h-8 px-3 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-45 rounded-md transition-colors whitespace-nowrap"
+                >
+                  批次加入標籤
+                </button>
+                <button
+                  type="button"
+                  disabled={!batchTargetTag.trim() || batchSelectedIds.length === 0}
+                  onClick={() => handleApplyBatchTag('remove')}
+                  className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-45 rounded-md transition-colors whitespace-nowrap"
+                >
+                  批次移除標籤
+                </button>
+              </div>
+
+              {batchFeedback ? (
+                <p className="text-xs font-medium text-emerald-800">{batchFeedback}</p>
+              ) : null}
+            </div>
+          ) : null}
 
           {filteredDeck.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
@@ -444,12 +727,35 @@ export function WordbookWorkspace({
               {filteredDeck.map((card) => {
                 const isSelected = selectedCard?.id === card.id;
                 const due = isCardDue(card, now);
+                const cardTags = normalizeTags(card.tags);
+                const isBatchChecked = batchSelectedSet.has(card.id);
+
                 return (
-                  <li key={card.id}>
+                  <li key={card.id} className="flex items-center gap-2">
+                    {isBatchMode ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleBatchSelect(card.id)}
+                        aria-label={`勾選 ${card.entry.word}`}
+                        className={`w-5 h-5 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                          isBatchChecked
+                            ? 'bg-sky-700 border-sky-700 text-white'
+                            : 'bg-white border-slate-300 hover:border-sky-600'
+                        }`}
+                      >
+                        {isBatchChecked ? <Check className="w-3.5 h-3.5" /> : null}
+                      </button>
+                    ) : null}
+
                     <button
                       type="button"
-                      onClick={() => setSelectedCardId(card.id)}
-                      className={`w-full py-3.5 px-3 -mx-3 rounded-lg flex items-center justify-between gap-4 text-left transition-colors ${
+                      onClick={() => {
+                        if (isBatchMode) {
+                          toggleBatchSelect(card.id);
+                        }
+                        setSelectedCardId(card.id);
+                      }}
+                      className={`flex-1 min-w-0 py-3.5 px-3 rounded-lg flex items-center justify-between gap-4 text-left transition-colors ${
                         isSelected ? 'bg-sky-50' : 'hover:bg-slate-50'
                       }`}
                     >
@@ -465,6 +771,11 @@ export function WordbookWorkspace({
                         <p className="text-xs text-slate-600 truncate mt-0.5">
                           {card.entry.definitions[0]?.meaningZh}
                         </p>
+                        {cardTags.length > 0 ? (
+                          <p className="text-[11px] text-sky-800 truncate mt-0.5">
+                            標籤：{cardTags.join(' · ')}
+                          </p>
+                        ) : null}
                       </div>
 
                       <div className="text-right shrink-0">
@@ -520,6 +831,17 @@ export function WordbookWorkspace({
                   {selectedCard.entry.coreSummaryZh}
                 </p>
               </div>
+
+              {onUpdateCardTags ? (
+                <div className="py-3 border-t border-slate-100">
+                  <CardTagEditor
+                    tags={normalizeTags(selectedCard.tags)}
+                    availableTags={availableTagNames}
+                    onChange={(nextTags) => onUpdateCardTags(selectedCard.id, nextTags)}
+                    label="分類標籤："
+                  />
+                </div>
+              ) : null}
 
               <div className="grid grid-cols-3 gap-3 py-3 border-y border-slate-100 text-xs">
                 <div>
@@ -590,11 +912,229 @@ export function WordbookWorkspace({
             </>
           ) : (
             <div className="py-10 text-center text-sm text-slate-500">
-              點選左側任一單字查看詳細資訊與間隔排程。
+              點選左側任一單字查看詳細資訊、標籤分類與間隔排程。
             </div>
           )}
         </aside>
       </section>
+
+      {/* Tag Manager Modal */}
+      {isTagManagerOpen ? (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="管理單字分類標籤"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="font-display-serif text-lg font-bold text-slate-900">
+                  單字分類標籤管理
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  重新命名標籤會自動同步所有單字卡；刪除標籤僅會解除歸類，不會刪除單字本身。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsTagManagerOpen(false);
+                  setEditingTagName(null);
+                  setConfirmDeleteTag(null);
+                }}
+                aria-label="關閉視窗"
+                className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              <div className="flex items-center justify-between gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
+                <div>
+                  <span className="font-semibold text-slate-900">未分類單字</span>
+                  <span className="text-slate-500 ml-2 font-mono-tabular">
+                    共 {untaggedCount} 張
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTagFilter('__untagged__');
+                      setIsTagManagerOpen(false);
+                    }}
+                    className="px-2.5 py-1 font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-md"
+                  >
+                    在單字庫篩選
+                  </button>
+                  {onStartReviewCategory && untaggedCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsTagManagerOpen(false);
+                        onStartReviewCategory('__untagged__');
+                      }}
+                      className="px-2.5 py-1 font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-md"
+                    >
+                      立即複習
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {tagSummaries.length === 0 ? (
+                <div className="py-8 text-center text-sm text-slate-500">
+                  目前尚未建立任何分類標籤。您可以在「批次歸類」或單字卡資訊面板新增標籤。
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                  {tagSummaries.map((tag) => {
+                    const isEditing = editingTagName === tag.name;
+                    const isConfirmingDelete = confirmDeleteTag === tag.name;
+
+                    return (
+                      <li key={tag.name} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          {isEditing ? (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                maxLength={MAX_TAG_LENGTH}
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const clean = normalizeTagName(renameDraft);
+                                    if (clean && clean !== tag.name) {
+                                      onRenameGlobalTag?.(tag.name, clean);
+                                    }
+                                    setEditingTagName(null);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingTagName(null);
+                                  }
+                                }}
+                                autoFocus
+                                className="h-8 px-2.5 text-xs text-slate-900 bg-white border border-sky-700 rounded-md focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const clean = normalizeTagName(renameDraft);
+                                  if (clean && clean !== tag.name) {
+                                    onRenameGlobalTag?.(tag.name, clean);
+                                  }
+                                  setEditingTagName(null);
+                                }}
+                                className="h-8 px-2.5 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-md"
+                              >
+                                儲存
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingTagName(null)}
+                                className="text-xs text-slate-500 hover:text-slate-800 px-1"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <div>
+                              <div className="text-sm font-semibold text-slate-900">{tag.name}</div>
+                              <div className="text-xs text-slate-500 font-mono-tabular mt-0.5">
+                                {tag.totalCount} 張單字 · {tag.dueCount} 張待複習 · {tag.masteredCount} 張已熟記
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {!isEditing ? (
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {isConfirmingDelete ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteGlobalTag?.(tag.name);
+                                    setConfirmDeleteTag(null);
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-md"
+                                >
+                                  確認移除標籤
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteTag(null)}
+                                  className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900"
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTagFilter(tag.name);
+                                    setIsTagManagerOpen(false);
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
+                                >
+                                  篩選
+                                </button>
+                                {onStartReviewCategory ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setIsTagManagerOpen(false);
+                                      onStartReviewCategory(tag.name);
+                                    }}
+                                    className="px-2.5 py-1 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md"
+                                  >
+                                    複習
+                                  </button>
+                                ) : null}
+                                {onRenameGlobalTag ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingTagName(tag.name);
+                                      setRenameDraft(tag.name);
+                                      setConfirmDeleteTag(null);
+                                    }}
+                                    aria-label={`重新命名標籤 ${tag.name}`}
+                                    title="重新命名標籤"
+                                    className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : null}
+                                {onDeleteGlobalTag ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteTag(tag.name)}
+                                    aria-label={`移除標籤 ${tag.name}`}
+                                    title="從所有單字移除此標籤"
+                                    className="p-1.5 text-rose-700 hover:bg-rose-50 rounded-md"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                ) : null}
+                              </>
+                            )}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
         </>
       )}
     </div>

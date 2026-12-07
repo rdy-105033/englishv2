@@ -14,12 +14,14 @@ export function getLocalDateString(timestamp = Date.now()): string {
 export function createSrsCardFromEntry(
   entry: DictionaryEntry,
   personalNote = '',
-  now = Date.now()
+  now = Date.now(),
+  tags: string[] = []
 ): SrsCard {
   return {
     id: entry.word.trim().toLowerCase(),
     entry,
     personalNote,
+    tags,
     createdAt: now,
     easeFactor: 2.5,
     intervalDays: 0,

@@ -1,19 +1,33 @@
-import { CheckCircle2, Eye, Headphones, HelpCircle, RotateCcw, Volume2, Tag, Plus, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Eye,
+  FolderCog,
+  Headphones,
+  HelpCircle,
+  RotateCcw,
+  Volume2,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { ReviewRating, SrsCard } from '../types/vocabulary';
 import { speakEnglish } from '../utils/speech';
-import { formatDueRelative, getStatusLabelZh, isCardDue, previewRatingIntervals } from '../utils/srs';
+import { getStatusLabelZh, isCardDue, previewRatingIntervals } from '../utils/srs';
+import { extractDeckTagSummaries, isCardUntagged, normalizeTags } from '../utils/tags';
+import { CardTagEditor } from './CardTagEditor';
+
+export type ReviewCategoryScope = 'all' | '__untagged__' | string;
 
 interface SrsReviewWorkspaceProps {
   deck: SrsCard[];
+  selectedCategory?: ReviewCategoryScope;
+  onSelectCategory?: (category: ReviewCategoryScope) => void;
   onRateCard: (cardId: string, rating: ReviewRating) => void;
   onUpdateNote: (cardId: string, note: string) => void;
   onUpdateCardTags?: (cardId: string, tags: string[]) => void;
+  onOpenTagManager?: () => void;
   onBackToLookup: () => void;
 }
 
 type ReviewMode = 'flashcard' | 'cloze' | 'dictation';
-type ReviewCategoryScope = 'all' | string;
 
 function maskWordInSentence(sentence: string, word: string): string {
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -21,15 +35,26 @@ function maskWordInSentence(sentence: string, word: string): string {
   return sentence.replace(regex, '________');
 }
 
+function getCategoryDisplayName(scope: ReviewCategoryScope): string {
+  if (scope === 'all') return '全部單字';
+  if (scope === '__untagged__') return '未分類單字';
+  return scope;
+}
+
 export function SrsReviewWorkspace({
   deck,
+  selectedCategory: controlledCategory,
+  onSelectCategory,
   onRateCard,
   onUpdateNote,
   onUpdateCardTags,
+  onOpenTagManager,
   onBackToLookup,
 }: SrsReviewWorkspaceProps) {
   const [mode, setMode] = useState<ReviewMode>('flashcard');
-  const [selectedCategory, setSelectedCategory] = useState<ReviewCategoryScope>('all');
+  const [internalCategory, setInternalCategory] = useState<ReviewCategoryScope>('all');
+  const selectedCategory = controlledCategory ?? internalCategory;
+
   const [practiceAllEarly, setPracticeAllEarly] = useState(false);
   const [isRevealed, setIsRevealed] = useState(false);
   const [showHint, setShowHint] = useState(false);
@@ -39,40 +64,67 @@ export function SrsReviewWorkspace({
   const [sessionReviewedCount, setSessionReviewedCount] = useState(0);
   const [earlyReviewedIds, setEarlyReviewedIds] = useState<string[]>([]);
   const [noteDraft, setNoteDraft] = useState('');
-  const [newTagInput, setNewTagInput] = useState('');
-  const [showTagInput, setShowTagInput] = useState(false);
 
-  // Extract all distinct user-defined tags across the deck
-  const availableTags = useMemo(() => {
-    const set = new Set<string>();
-    for (const card of deck) {
-      if (Array.isArray(card.tags)) {
-        for (const t of card.tags) {
-          const trimmed = t.trim();
-          if (trimmed) set.add(trimmed);
-        }
+  const handleSwitchCategory = useCallback(
+    (next: ReviewCategoryScope) => {
+      if (onSelectCategory) {
+        onSelectCategory(next);
+      } else {
+        setInternalCategory(next);
       }
-    }
-    return Array.from(set).sort();
-  }, [deck]);
+      setSessionReviewedCount(0);
+      setEarlyReviewedIds([]);
+      setPracticeAllEarly(false);
+      setIsRevealed(false);
+      setShowHint(false);
+      setShowDictationMeaning(false);
+      setClozeInput('');
+      setClozeChecked('idle');
+    },
+    [onSelectCategory]
+  );
+
+  // Reset session progress if controlled category changes from outside (e.g. from Wordbook)
+  useEffect(() => {
+    setSessionReviewedCount(0);
+    setEarlyReviewedIds([]);
+    setPracticeAllEarly(false);
+    setIsRevealed(false);
+    setShowHint(false);
+    setShowDictationMeaning(false);
+    setClozeInput('');
+    setClozeChecked('idle');
+  }, [controlledCategory]);
+
+  const now = Date.now();
+  const tagSummaries = useMemo(() => extractDeckTagSummaries(deck, now), [deck, now]);
+  const availableTagNames = useMemo(() => tagSummaries.map((t) => t.name), [tagSummaries]);
+  const untaggedCards = useMemo(() => deck.filter((c) => isCardUntagged(c)), [deck]);
+  const untaggedDueCount = useMemo(
+    () => untaggedCards.filter((c) => isCardDue(c, now)).length,
+    [untaggedCards, now]
+  );
+  const totalDueAll = useMemo(() => deck.filter((c) => isCardDue(c, now)).length, [deck, now]);
+
+  const scopeCards = useMemo(() => {
+    return deck.filter((c) => {
+      if (selectedCategory === 'all') return true;
+      if (selectedCategory === '__untagged__') return isCardUntagged(c);
+      return normalizeTags(c.tags).includes(selectedCategory);
+    });
+  }, [deck, selectedCategory]);
 
   const dueQueue = useMemo(() => {
-    const now = Date.now();
-    const scopeFiltered = deck.filter((c) => {
-      if (selectedCategory === 'all') return true;
-      return Array.isArray(c.tags) && c.tags.includes(selectedCategory);
-    });
-
-    const due = scopeFiltered
+    const due = scopeCards
       .filter((c) => isCardDue(c, now))
       .sort((a, b) => a.dueAt - b.dueAt);
     if (due.length > 0 || !practiceAllEarly) {
       return due;
     }
-    return scopeFiltered
+    return scopeCards
       .filter((c) => !earlyReviewedIds.includes(c.id))
       .sort((a, b) => a.dueAt - b.dueAt);
-  }, [deck, selectedCategory, practiceAllEarly, earlyReviewedIds]);
+  }, [scopeCards, now, practiceAllEarly, earlyReviewedIds]);
 
   const currentCard = dueQueue[0] ?? null;
 
@@ -83,8 +135,6 @@ export function SrsReviewWorkspace({
     setClozeInput('');
     setClozeChecked('idle');
     setNoteDraft(currentCard?.personalNote ?? '');
-    setShowTagInput(false);
-    setNewTagInput('');
   }, [currentCard?.id]);
 
   const handleRate = useCallback(
@@ -145,28 +195,10 @@ export function SrsReviewWorkspace({
     setIsRevealed(true);
   }
 
-  function handleAddTag(tagText: string) {
-    if (!currentCard || !onUpdateCardTags) return;
-    const clean = tagText.trim();
-    if (!clean) return;
-    const existing = Array.isArray(currentCard.tags) ? currentCard.tags : [];
-    if (existing.includes(clean)) return;
-    const nextTags = [...existing, clean];
-    onUpdateCardTags(currentCard.id, nextTags);
-    setNewTagInput('');
-    setShowTagInput(false);
-  }
-
-  function handleRemoveTag(tagToRemove: string) {
-    if (!currentCard || !onUpdateCardTags) return;
-    const existing = Array.isArray(currentCard.tags) ? currentCard.tags : [];
-    const nextTags = existing.filter((t) => t !== tagToRemove);
-    onUpdateCardTags(currentCard.id, nextTags);
-  }
-
   const totalRemaining = dueQueue.length;
   const totalInRun = sessionReviewedCount + totalRemaining;
   const progressPct = totalInRun > 0 ? Math.round((sessionReviewedCount / totalInRun) * 100) : 100;
+  const categoryLabel = getCategoryDisplayName(selectedCategory);
 
   if (deck.length === 0) {
     return (
@@ -189,88 +221,111 @@ export function SrsReviewWorkspace({
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Category Filter & Study Controls */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-xs">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
-          <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
-            複習分類：
-          </span>
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-xs">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
+              複習範圍：
+            </span>
+            {onOpenTagManager ? (
+              <button
+                type="button"
+                onClick={onOpenTagManager}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <FolderCog className="w-3.5 h-3.5" />
+                <span>管理標籤與批次歸類</span>
+              </button>
+            ) : null}
+          </div>
+
+          {/* Mode Segmented Control */}
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start md:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setMode('flashcard')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                mode === 'flashcard'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              翻卡
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('cloze')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                mode === 'cloze'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              拼寫
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('dictation')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                mode === 'dictation'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>聽寫</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Category Filter Tabs */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
           <button
             type="button"
-            onClick={() => {
-              setSelectedCategory('all');
-              setEarlyReviewedIds([]);
-              setPracticeAllEarly(false);
-            }}
+            onClick={() => handleSwitchCategory('all')}
             className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
               selectedCategory === 'all'
                 ? 'bg-sky-700 text-white shadow-xs'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            全部單字 ({deck.filter((c) => isCardDue(c)).length} 待複習)
+            全部單字 <span className="font-mono-tabular opacity-90">({totalDueAll}/{deck.length})</span>
           </button>
 
-          {availableTags.map((tag) => {
-            const dueTagCount = deck.filter(
-              (c) => isCardDue(c) && Array.isArray(c.tags) && c.tags.includes(tag)
-            ).length;
-            return (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => {
-                  setSelectedCategory(tag);
-                  setEarlyReviewedIds([]);
-                  setPracticeAllEarly(false);
-                }}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                  selectedCategory === tag
-                    ? 'bg-sky-700 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {tag} ({dueTagCount})
-              </button>
-            );
-          })}
-        </div>
+          {untaggedCards.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => handleSwitchCategory('__untagged__')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                selectedCategory === '__untagged__'
+                  ? 'bg-sky-700 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              未分類{' '}
+              <span className="font-mono-tabular opacity-90">
+                ({untaggedDueCount}/{untaggedCards.length})
+              </span>
+            </button>
+          ) : null}
 
-        {/* Mode Segmented Control */}
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start md:self-auto shrink-0">
-          <button
-            type="button"
-            onClick={() => setMode('flashcard')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              mode === 'flashcard'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            翻卡
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('cloze')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              mode === 'cloze'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            拼寫
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('dictation')}
-            className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              mode === 'dictation'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Headphones className="w-3.5 h-3.5" />
-            <span>聽寫</span>
-          </button>
+          {tagSummaries.map((tag) => (
+            <button
+              key={tag.name}
+              type="button"
+              onClick={() => handleSwitchCategory(tag.name)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                selectedCategory === tag.name
+                  ? 'bg-sky-700 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {tag.name}{' '}
+              <span className="font-mono-tabular opacity-90">
+                ({tag.dueCount}/{tag.totalCount})
+              </span>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -278,7 +333,8 @@ export function SrsReviewWorkspace({
       <div className="space-y-1 px-1">
         <div className="flex items-center justify-between text-xs text-slate-500">
           <span>
-            目前分類：{selectedCategory === 'all' ? '全部單字' : selectedCategory}
+            目前分類：{categoryLabel}（共 <span className="font-mono-tabular">{scopeCards.length}</span> 字
+            {practiceAllEarly ? ' · 提前預習模式' : ''}）
           </span>
           <span className="font-mono-tabular">
             剩餘 {totalRemaining} 張（已完成 {sessionReviewedCount}）
@@ -299,39 +355,74 @@ export function SrsReviewWorkspace({
           </div>
           <div className="space-y-2">
             <h1 className="font-display-serif text-2xl md:text-3xl font-bold text-slate-900">
-              {selectedCategory === 'all' ? '今日到期單字已全部複習完成' : `「${selectedCategory}」分類到期單字已複習完畢`}
+              {scopeCards.length === 0
+                ? `「${categoryLabel}」目前沒有單字卡`
+                : selectedCategory === 'all'
+                ? '今日到期單字已全部複習完成'
+                : `「${categoryLabel}」分類到期單字已複習完畢`}
             </h1>
             <p className="text-sm md:text-base text-slate-600">
-              本次共完成 <span className="font-mono-tabular font-semibold text-slate-900">{sessionReviewedCount}</span> 次記憶提取。
+              {scopeCards.length === 0 ? (
+                '您可以在單字庫或複習卡片上重新為單字指定此標籤，或切換至其他分類繼續複習。'
+              ) : (
+                <>
+                  本次共完成{' '}
+                  <span className="font-mono-tabular font-semibold text-slate-900">
+                    {sessionReviewedCount}
+                  </span>{' '}
+                  次記憶提取。
+                </>
+              )}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={onBackToLookup}
-              className="px-5 py-2.5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              查詢更多新單字
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEarlyReviewedIds([]);
-                setPracticeAllEarly(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>提前預習目前分類全單字</span>
-            </button>
+            {selectedCategory !== 'all' && totalDueAll > 0 ? (
+              <button
+                type="button"
+                onClick={() => handleSwitchCategory('all')}
+                className="px-5 py-2.5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                切換至全部待複習 ({totalDueAll})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onBackToLookup}
+                className="px-5 py-2.5 text-sm font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                查詢更多新單字
+              </button>
+            )}
+
+            {scopeCards.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setEarlyReviewedIds([]);
+                  setPracticeAllEarly(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>提前預習此分類全單字 ({scopeCards.length})</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleSwitchCategory('all')}
+                className="px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                返回全部單字
+              </button>
+            )}
           </div>
         </div>
       ) : (
         (() => {
           const intervals = previewRatingIntervals(currentCard);
           const primaryExample = currentCard.entry.examples[0];
-          const cardTags = Array.isArray(currentCard.tags) ? currentCard.tags : [];
+          const cardTags = normalizeTags(currentCard.tags);
 
           return (
             <section className="bg-white border border-slate-200 rounded-xl p-6 md:p-10 shadow-xs space-y-6">
@@ -350,77 +441,17 @@ export function SrsReviewWorkspace({
                 </span>
               </div>
 
-              {/* Tags Bar */}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                  <Tag className="w-3.5 h-3.5 text-sky-700" />
-                  <span>分類標籤：</span>
-                </span>
-                {cardTags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 text-sky-900 border border-sky-200 rounded-md text-xs font-semibold"
-                  >
-                    <span>{tag}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveTag(tag)}
-                      aria-label={`移除標籤 ${tag}`}
-                      className="text-sky-700 hover:text-rose-700 p-0.5"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-
-                {showTagInput ? (
-                  <div className="inline-flex items-center gap-1">
-                    <input
-                      type="text"
-                      value={newTagInput}
-                      onChange={(e) => setNewTagInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddTag(newTagInput);
-                        } else if (e.key === 'Escape') {
-                          setShowTagInput(false);
-                          setNewTagInput('');
-                        }
-                      }}
-                      placeholder="輸入標籤，例：第一次段考"
-                      autoFocus
-                      className="h-7 px-2.5 text-xs text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-sky-700"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleAddTag(newTagInput)}
-                      className="px-2.5 py-1 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-md"
-                    >
-                      新增
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowTagInput(false);
-                        setNewTagInput('');
-                      }}
-                      className="text-slate-400 hover:text-slate-600 p-0.5"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowTagInput(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-xs font-medium transition-colors"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>新增標籤</span>
-                  </button>
-                )}
-              </div>
+              {/* Quick Tag Assignment Bar */}
+              {onUpdateCardTags ? (
+                <div className="pt-0.5">
+                  <CardTagEditor
+                    tags={cardTags}
+                    availableTags={availableTagNames}
+                    onChange={(nextTags) => onUpdateCardTags(currentCard.id, nextTags)}
+                    label="分類標籤："
+                  />
+                </div>
+              ) : null}
 
               {/* Card Front */}
               {mode === 'flashcard' ? (

@@ -2,13 +2,17 @@ import { BookmarkCheck, BookmarkPlus, RefreshCw, Volume2 } from 'lucide-react';
 import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { speakEnglish } from '../utils/speech';
 import { formatDueRelative, getStatusLabelZh } from '../utils/srs';
+import { normalizeTags } from '../utils/tags';
+import { CardTagEditor } from './CardTagEditor';
 
 export type LookupSourceType = 'offline' | 'local' | 'shared' | 'ai';
 
 interface DictionaryEntryViewProps {
   entry: Partial<DictionaryEntry> & { word: string };
   savedCard?: SrsCard;
+  availableTags?: string[];
   onAddToDeck: (entry: DictionaryEntry) => void;
+  onUpdateCardTags?: (cardId: string, tags: string[]) => void;
   onLookupWord: (word: string, forceRefresh?: boolean) => void;
   isRefreshing?: boolean;
   isStreaming?: boolean;
@@ -50,7 +54,9 @@ function getSourceLabelText(source?: LookupSourceType | null, isStreaming?: bool
 export function DictionaryEntryView({
   entry,
   savedCard,
+  availableTags = [],
   onAddToDeck,
+  onUpdateCardTags,
   onLookupWord,
   isRefreshing = false,
   isStreaming = false,
@@ -166,6 +172,17 @@ export function DictionaryEntryView({
           )}
         </div>
       </div>
+
+      {savedCard && onUpdateCardTags ? (
+        <div className="py-3.5 border-b border-slate-200">
+          <CardTagEditor
+            tags={normalizeTags(savedCard.tags)}
+            availableTags={availableTags}
+            onChange={(nextTags) => onUpdateCardTags(savedCard.id, nextTags)}
+            label="單字卡分類標籤："
+          />
+        </div>
+      ) : null}
 
       {/* Stage 1: Core Summary */}
       <div className="py-5 border-b border-slate-200">

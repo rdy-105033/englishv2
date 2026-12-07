@@ -204,6 +204,10 @@
           "type": "string",
           "maxLength": 1000
         },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 user-defined category tags (max 40 chars each)."
+        },
         "cardCreatedAt": {
           "type": "number",
           "description": "Original client creation epoch milliseconds."

@@ -26,11 +26,17 @@ import {
 } from '../utils/ceecIndex';
 import { speakEnglish } from '../utils/speech';
 import { getStatusLabelZh } from '../utils/srs';
+import { normalizeTagName } from '../utils/tags';
+import { TargetTagPicker } from './CardTagEditor';
 
 interface CeecWordBankBrowserProps {
   deck: SrsCard[];
+  availableTags?: string[];
   onLookupWord: (word: string) => void;
-  onBatchAddWords: (words: string[]) => Promise<{ addedCount: number; failedWords: string[] }>;
+  onBatchAddWords: (
+    words: string[],
+    initialTags?: string[]
+  ) => Promise<{ addedCount: number; failedWords: string[] }>;
 }
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -45,6 +51,7 @@ const LEVEL_META: { level: CeecLevel; title: string; subtitle: string }[] = [
 
 export function CeecWordBankBrowser({
   deck,
+  availableTags = [],
   onLookupWord,
   onBatchAddWords,
 }: CeecWordBankBrowserProps) {
@@ -56,6 +63,7 @@ export function CeecWordBankBrowser({
   const [page, setPage] = useState(1);
 
   const [selectedWords, setSelectedWords] = useState<string[]>([]);
+  const [batchTargetTag, setBatchTargetTag] = useState('');
   const [isBatchAdding, setIsBatchAdding] = useState(false);
   const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
 
@@ -137,13 +145,18 @@ export function CeecWordBankBrowser({
     setBatchFeedback(null);
     try {
       const targets = selectedWords.slice(0, 15);
-      const { addedCount, failedWords } = await onBatchAddWords(targets);
+      const cleanTag = normalizeTagName(batchTargetTag);
+      const { addedCount, failedWords } = await onBatchAddWords(
+        targets,
+        cleanTag ? [cleanTag] : undefined
+      );
       setSelectedWords([]);
+      const tagSuffix = cleanTag ? `（歸類至「${cleanTag}」）` : '';
       if (addedCount > 0 && failedWords.length === 0) {
-        setBatchFeedback(`已完成 AI 解析並將 ${addedCount} 個單字加入您的 SRS 複習清單。`);
+        setBatchFeedback(`已完成 AI 解析並將 ${addedCount} 個單字加入您的 SRS 複習清單${tagSuffix}。`);
       } else if (addedCount > 0) {
         setBatchFeedback(
-          `已加入 ${addedCount} 個單字；${failedWords.join('、')} 暫時無法解析。`
+          `已加入 ${addedCount} 個單字${tagSuffix}；${failedWords.join('、')} 暫時無法解析。`
         );
       } else {
         setBatchFeedback('所選單字已全數收錄於單字庫內，或暫時無法連線 AI 服務。');
@@ -191,7 +204,12 @@ export function CeecWordBankBrowser({
     }
   }
 
-  async function handleAddTopicPack(packId: string, packTitle: string, words: string[]) {
+  async function handleAddTopicPack(
+    packId: string,
+    packTitle: string,
+    topicLabel: string,
+    words: string[]
+  ) {
     if (addingPackId) return;
     const missing = words.filter((w) => !deckIdSet.has(w.toLowerCase()));
     if (missing.length === 0) return;
@@ -199,12 +217,17 @@ export function CeecWordBankBrowser({
     setAddingPackId(packId);
     setPackFeedback(null);
     try {
-      const { addedCount, failedWords } = await onBatchAddWords(missing);
+      const cleanTag = normalizeTagName(topicLabel);
+      const { addedCount, failedWords } = await onBatchAddWords(
+        missing,
+        cleanTag ? [cleanTag] : undefined
+      );
+      const tagSuffix = cleanTag ? `並自動標記為「${cleanTag}」` : '';
       if (addedCount > 0 && failedWords.length === 0) {
-        setPackFeedback(`已將「${packTitle}」的 ${addedCount} 個官方單字加入您的 SRS 複習清單。`);
+        setPackFeedback(`已將「${packTitle}」的 ${addedCount} 個官方單字加入您的 SRS 複習清單${tagSuffix}。`);
       } else if (addedCount > 0) {
         setPackFeedback(
-          `已加入 ${addedCount} 個單字；${failedWords.join('、')} 暫時無法解析。`
+          `已加入 ${addedCount} 個單字${tagSuffix}；${failedWords.join('、')} 暫時無法解析。`
         );
       } else {
         setPackFeedback('暫時無法完成 AI 解析，請稍後再試。');
@@ -461,6 +484,7 @@ export function CeecWordBankBrowser({
                         handleAddTopicPack(
                           pack.id,
                           pack.title,
+                          pack.topicLabel,
                           pack.items.map((i) => i.word)
                         )
                       }
@@ -625,7 +649,12 @@ export function CeecWordBankBrowser({
             </div>
 
             {selectedWords.length > 0 ? (
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <TargetTagPicker
+                  value={batchTargetTag}
+                  availableTags={availableTags}
+                  onChange={setBatchTargetTag}
+                />
                 <button
                   type="button"
                   onClick={() => setSelectedWords([])}

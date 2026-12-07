@@ -11,11 +11,16 @@ import {
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import type { ImageScanResult, SrsCard } from '../types/vocabulary';
 import { compressImageFileToBase64 } from '../utils/image';
+import { extractDeckTagSummaries, normalizeTagName } from '../utils/tags';
+import { TargetTagPicker } from './CardTagEditor';
 
 interface PhotoVocabScannerProps {
   deck: SrsCard[];
   onInspectWord: (word: string) => void;
-  onBatchAddWords: (words: string[]) => Promise<{ addedCount: number; failedWords: string[] }>;
+  onBatchAddWords: (
+    words: string[],
+    initialTags?: string[]
+  ) => Promise<{ addedCount: number; failedWords: string[] }>;
 }
 
 export function PhotoVocabScanner({
@@ -29,6 +34,7 @@ export function PhotoVocabScanner({
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<ImageScanResult | null>(null);
   const [selectedWords, setSelectedWords] = useState<string[]>([]);
+  const [targetTag, setTargetTag] = useState('');
   const [isBatchAdding, setIsBatchAdding] = useState(false);
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -37,6 +43,7 @@ export function PhotoVocabScanner({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const deckIdSet = new Set(deck.map((c) => c.id.toLowerCase()));
+  const availableTags = extractDeckTagSummaries(deck).map((t) => t.name);
 
   useEffect(() => {
     return () => {
@@ -136,14 +143,17 @@ export function PhotoVocabScanner({
     setIsBatchAdding(true);
     setBatchMessage(null);
     try {
-      const { addedCount, failedWords } = await onBatchAddWords(selectedWords);
+      const cleanTag = normalizeTagName(targetTag);
+      const initialTags = cleanTag ? [cleanTag] : undefined;
+      const { addedCount, failedWords } = await onBatchAddWords(selectedWords, initialTags);
       setSelectedWords([]);
+      const tagSuffix = cleanTag ? `（已歸類至「${cleanTag}」）` : '';
       if (failedWords.length > 0) {
         setBatchMessage(
-          `已成功加入 ${addedCount} 個單字卡；另有 ${failedWords.join(', ')} 暫時無法解析，可稍後單獨查詢。`
+          `已成功加入 ${addedCount} 個單字卡${tagSuffix}；另有 ${failedWords.join(', ')} 暫時無法解析，可稍後單獨查詢。`
         );
       } else {
-        setBatchMessage(`已成功將 ${addedCount} 個單字加入間隔重複複習清單！`);
+        setBatchMessage(`已成功將 ${addedCount} 個單字加入間隔重複複習清單${tagSuffix}！`);
       }
     } finally {
       setIsBatchAdding(false);
@@ -304,24 +314,31 @@ export function PhotoVocabScanner({
                   </div>
 
                   {scanResult.words.length > 0 ? (
-                    <button
-                      type="button"
-                      disabled={selectedWords.length === 0 || isBatchAdding}
-                      onClick={handleBatchAdd}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                    >
-                      {isBatchAdding ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>正在建立完整 AI 單字卡...</span>
-                        </>
-                      ) : (
-                        <>
-                          <BookmarkPlus className="w-3.5 h-3.5" />
-                          <span>批次加入單字卡 ({selectedWords.length})</span>
-                        </>
-                      )}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <TargetTagPicker
+                        value={targetTag}
+                        availableTags={availableTags}
+                        onChange={setTargetTag}
+                      />
+                      <button
+                        type="button"
+                        disabled={selectedWords.length === 0 || isBatchAdding}
+                        onClick={handleBatchAdd}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {isBatchAdding ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>正在建立完整 AI 單字卡...</span>
+                          </>
+                        ) : (
+                          <>
+                            <BookmarkPlus className="w-3.5 h-3.5" />
+                            <span>批次加入單字卡 ({selectedWords.length})</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   ) : null}
                 </div>
 

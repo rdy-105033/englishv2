@@ -12,6 +12,7 @@ import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
 import type { CeecVocabEntry } from '../utils/ceecIndex';
 import { getStatusLabelZh, isCardDue } from '../utils/srs';
+import { extractDeckTagSummaries } from '../utils/tags';
 import { DictionaryEntryView, type LookupSourceType } from './DictionaryEntryView';
 
 const PhotoVocabScanner = lazy(() =>
@@ -45,7 +46,11 @@ interface LookupWorkspaceProps {
   todayReviewCount: number;
   onLookupWord: (query: string, forceRefresh?: boolean) => void;
   onAddToDeck: (entry: DictionaryEntry) => void;
-  onBatchAddWords: (words: string[]) => Promise<{ addedCount: number; failedWords: string[] }>;
+  onUpdateCardTags?: (cardId: string, tags: string[]) => void;
+  onBatchAddWords: (
+    words: string[],
+    initialTags?: string[]
+  ) => Promise<{ addedCount: number; failedWords: string[] }>;
   onStartReview: () => void;
 }
 
@@ -70,6 +75,7 @@ export function LookupWorkspace({
   todayReviewCount,
   onLookupWord,
   onAddToDeck,
+  onUpdateCardTags,
   onBatchAddWords,
   onStartReview,
 }: LookupWorkspaceProps) {
@@ -116,6 +122,7 @@ export function LookupWorkspace({
     (c) => c.id === currentEntry.word.trim().toLowerCase()
   );
   const deckIdSet = useMemo(() => new Set(deck.map((c) => c.id.toLowerCase())), [deck]);
+  const availableTags = useMemo(() => extractDeckTagSummaries(deck).map((t) => t.name), [deck]);
 
   const suggestions = useMemo(() => {
     if (!ceecApi || searchInput.trim().length < 2) return [];
@@ -370,7 +377,9 @@ export function LookupWorkspace({
                   : currentEntry
               }
               savedCard={isLoading ? undefined : savedCardForCurrent}
+              availableTags={availableTags}
               onAddToDeck={onAddToDeck}
+              onUpdateCardTags={onUpdateCardTags}
               onLookupWord={(w, force) => {
                 setSearchInput(w);
                 onLookupWord(w, force);

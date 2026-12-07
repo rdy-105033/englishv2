@@ -22,7 +22,9 @@ import {
   saveLookupCache,
   saveStudyStats,
 } from './utils/storage';
+import { normalizeTagName, normalizeTags, removeCardTag, renameCardTag } from './utils/tags';
 import type { CloudUserInfo } from './utils/userCloudSync';
+import type { ReviewCategoryScope } from './components/SrsReviewWorkspace';
 
 const SrsReviewWorkspace = lazy(() =>
   import('./components/SrsReviewWorkspace').then((m) => ({ default: m.SrsReviewWorkspace }))
@@ -99,6 +101,8 @@ export default function App() {
   const [recentWords, setRecentWords] = useState<string[]>([]);
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [reviewCategory, setReviewCategory] = useState<ReviewCategoryScope>('all');
+  const [openWordbookTagManager, setOpenWordbookTagManager] = useState(false);
 
   const [cloudUser, setCloudUser] = useState<CloudUserInfo | null>(null);
   const [syncState, setSyncState] = useState<CloudSyncState>('idle');
@@ -652,17 +656,84 @@ export default function App() {
 
   function handleUpdateCardTags(cardId: string, tags: string[]) {
     markDeckUserModified();
-    const nextDeck = deck.map((c) => (c.id === cardId ? { ...c, tags } : c));
+    const cleanTags = normalizeTags(tags);
+    const nextDeck = deck.map((c) => (c.id === cardId ? { ...c, tags: cleanTags } : c));
     setDeck(nextDeck);
     saveDeck(nextDeck);
 
     if (cloudUser?.uid) {
       const uid = cloudUser.uid;
       void loadUserCloudSync().then((m) =>
-        m.cloudUpdateCardTags(uid, cardId, tags).catch((err) => {
+        m.cloudUpdateCardTags(uid, cardId, cleanTags).catch((err) => {
           setSyncError(formatCloudSyncError(err));
         })
       );
+    }
+  }
+
+  function handleBatchUpdateCardTags(updates: Array<{ cardId: string; tags: string[] }>) {
+    if (updates.length === 0) return;
+    markDeckUserModified();
+    const updateMap = new Map<string, string[]>();
+    for (const u of updates) {
+      updateMap.set(u.cardId, normalizeTags(u.tags));
+    }
+
+    const nextDeck = deck.map((c) =>
+      updateMap.has(c.id) ? { ...c, tags: updateMap.get(c.id)! } : c
+    );
+    setDeck(nextDeck);
+    saveDeck(nextDeck);
+
+    const uid = cloudUserIdRef.current;
+    if (uid) {
+      const cloudUpdates = updates.filter((u) => knownCloudIdsRef.current.has(u.cardId.toLowerCase()));
+      if (cloudUpdates.length > 0) {
+        void loadUserCloudSync().then((m) =>
+          m.cloudBatchUpdateCardTags(uid, cloudUpdates).catch((err) => {
+            setSyncError(formatCloudSyncError(err));
+          })
+        );
+      }
+    }
+  }
+
+  function handleRenameGlobalTag(oldTag: string, newTag: string) {
+    const cleanOld = normalizeTagName(oldTag);
+    const cleanNew = normalizeTagName(newTag);
+    if (!cleanOld || !cleanNew || cleanOld.toLowerCase() === cleanNew.toLowerCase()) return;
+
+    const updates: Array<{ cardId: string; tags: string[] }> = [];
+    for (const c of deck) {
+      const current = normalizeTags(c.tags);
+      if (current.some((t) => t.toLowerCase() === cleanOld.toLowerCase())) {
+        updates.push({ cardId: c.id, tags: renameCardTag(current, cleanOld, cleanNew) });
+      }
+    }
+    if (updates.length > 0) {
+      handleBatchUpdateCardTags(updates);
+    }
+    if (reviewCategory === cleanOld) {
+      setReviewCategory(cleanNew);
+    }
+  }
+
+  function handleDeleteGlobalTag(tagToDelete: string) {
+    const cleanTarget = normalizeTagName(tagToDelete);
+    if (!cleanTarget) return;
+
+    const updates: Array<{ cardId: string; tags: string[] }> = [];
+    for (const c of deck) {
+      const current = normalizeTags(c.tags);
+      if (current.some((t) => t.toLowerCase() === cleanTarget.toLowerCase())) {
+        updates.push({ cardId: c.id, tags: removeCardTag(current, cleanTarget) });
+      }
+    }
+    if (updates.length > 0) {
+      handleBatchUpdateCardTags(updates);
+    }
+    if (reviewCategory === cleanTarget) {
+      setReviewCategory('all');
     }
   }
 
@@ -693,7 +764,12 @@ export default function App() {
     let resetCard: SrsCard | null = null;
     const nextDeck = deck.map((c) => {
       if (c.id === cardId) {
-        resetCard = createSrsCardFromEntry(c.entry, c.personalNote);
+        resetCard = createSrsCardFromEntry(
+          c.entry,
+          c.personalNote,
+          Date.now(),
+          normalizeTags(c.tags)
+        );
         return resetCard;
       }
       return c;
@@ -760,8 +836,10 @@ export default function App() {
   }
 
   async function handleBatchAddWords(
-    words: string[]
+    words: string[],
+    initialTags?: string[]
   ): Promise<{ addedCount: number; failedWords: string[] }> {
+    const cleanInitialTags = normalizeTags(initialTags);
     const existingIds = new Set(deck.map((c) => c.id.toLowerCase()));
     const targets = words
       .map((w) => w.trim())
@@ -863,7 +941,7 @@ export default function App() {
         const id = entry.word.trim().toLowerCase();
         if (!currentIds.has(id)) {
           currentIds.add(id);
-          batchAdditions.push(createSrsCardFromEntry(entry));
+          batchAdditions.push(createSrsCardFromEntry(entry, '', Date.now(), cleanInitialTags));
         }
       }
 
@@ -1061,6 +1139,7 @@ export default function App() {
             todayReviewCount={stats.todayReviewCount}
             onLookupWord={handleLookupWord}
             onAddToDeck={handleAddToDeck}
+            onUpdateCardTags={handleUpdateCardTags}
             onBatchAddWords={handleBatchAddWords}
             onStartReview={() => setActiveTab('review')}
           />
@@ -1069,9 +1148,15 @@ export default function App() {
             {activeTab === 'review' ? (
               <SrsReviewWorkspace
                 deck={deck}
+                selectedCategory={reviewCategory}
+                onSelectCategory={setReviewCategory}
                 onRateCard={handleRateCard}
                 onUpdateNote={handleUpdateNote}
                 onUpdateCardTags={handleUpdateCardTags}
+                onOpenTagManager={() => {
+                  setOpenWordbookTagManager(true);
+                  setActiveTab('wordbook');
+                }}
                 onBackToLookup={() => setActiveTab('lookup')}
               />
             ) : activeTab === 'quiz' ? (
@@ -1087,6 +1172,8 @@ export default function App() {
                 syncState={syncState}
                 syncError={syncError}
                 isSigningIn={isSigningIn}
+                initialOpenTagManager={openWordbookTagManager}
+                onConsumeOpenTagManager={() => setOpenWordbookTagManager(false)}
                 onSignInCloud={() => {
                   void handleSignInCloud();
                 }}
@@ -1101,6 +1188,14 @@ export default function App() {
                 onDeleteCard={handleDeleteCard}
                 onResetCard={handleResetCard}
                 onUpdateNote={handleUpdateNote}
+                onUpdateCardTags={handleUpdateCardTags}
+                onBatchUpdateCardTags={handleBatchUpdateCardTags}
+                onRenameGlobalTag={handleRenameGlobalTag}
+                onDeleteGlobalTag={handleDeleteGlobalTag}
+                onStartReviewCategory={(category) => {
+                  setReviewCategory(category);
+                  setActiveTab('review');
+                }}
                 onImportDeck={handleImportDeck}
                 onRestoreStarterPack={handleRestoreStarterPack}
               />
