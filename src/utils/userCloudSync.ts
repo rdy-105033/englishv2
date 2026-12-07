@@ -157,6 +157,7 @@ function buildCreateCardPayload(card: SrsCard, ownerId: string) {
     cardId: clampStr(card.id, 100) || card.entry.word.trim().toLowerCase().slice(0, 100),
     entry: sanitizeCardEntry(card.entry),
     personalNote: clampStr(card.personalNote, 1000),
+    tags: Array.isArray(card.tags) ? card.tags.slice(0, 10).map((t) => clampStr(t, 40)).filter(Boolean) : [],
     cardCreatedAt: clampNum(card.createdAt, 0, Number.MAX_SAFE_INTEGER, Date.now()),
     easeFactor: clampNum(card.easeFactor, 1.0, 5.0, 2.5),
     intervalDays: clampNum(card.intervalDays, 0, 36500, 0),
@@ -211,6 +212,7 @@ function parseCloudCardDoc(data: Record<string, unknown>): SrsCard | null {
     id: data.cardId,
     entry,
     personalNote: typeof data.personalNote === 'string' ? data.personalNote : '',
+    tags: Array.isArray(data.tags) ? data.tags.map((t) => String(t)) : [],
     createdAt: typeof data.cardCreatedAt === 'number' ? data.cardCreatedAt : Date.now(),
     easeFactor: typeof data.easeFactor === 'number' ? data.easeFactor : 2.5,
     intervalDays: typeof data.intervalDays === 'number' ? data.intervalDays : 0,
@@ -701,6 +703,24 @@ export async function cloudUpdateStudyStats(uid: string, stats: StudyStats): Pro
       lastStudyDate: clampStr(stats.lastStudyDate ?? '', 16),
       todayReviewCount: clampInt(stats.todayReviewCount, 0, 10000, 0),
       todayDate: clampStr(stats.todayDate, 16) || getLocalDateString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function cloudUpdateCardTags(
+  uid: string,
+  cardId: string,
+  tags: string[]
+): Promise<void> {
+  const docId = toSafeWordKey(cardId);
+  if (!docId) return;
+  const path = `${USERS_COLLECTION}/${uid}/${CARDS_SUBCOLLECTION}/${docId}`;
+  try {
+    await updateDoc(doc(db, USERS_COLLECTION, uid, CARDS_SUBCOLLECTION, docId), {
+      tags: tags.slice(0, 10).map((t) => clampStr(t, 40)).filter(Boolean),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

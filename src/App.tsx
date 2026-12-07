@@ -650,6 +650,22 @@ export default function App() {
     }
   }
 
+  function handleUpdateCardTags(cardId: string, tags: string[]) {
+    markDeckUserModified();
+    const nextDeck = deck.map((c) => (c.id === cardId ? { ...c, tags } : c));
+    setDeck(nextDeck);
+    saveDeck(nextDeck);
+
+    if (cloudUser?.uid) {
+      const uid = cloudUser.uid;
+      void loadUserCloudSync().then((m) =>
+        m.cloudUpdateCardTags(uid, cardId, tags).catch((err) => {
+          setSyncError(formatCloudSyncError(err));
+        })
+      );
+    }
+  }
+
   function handleDeleteCard(cardId: string) {
     markDeckUserModified();
     const pendingTimer = noteSyncTimersRef.current.get(cardId);
@@ -1055,6 +1071,7 @@ export default function App() {
                 deck={deck}
                 onRateCard={handleRateCard}
                 onUpdateNote={handleUpdateNote}
+                onUpdateCardTags={handleUpdateCardTags}
                 onBackToLookup={() => setActiveTab('lookup')}
               />
             ) : activeTab === 'quiz' ? (

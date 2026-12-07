@@ -50,6 +50,7 @@ export interface SrsCard {
   id: string;
   entry: DictionaryEntry;
   personalNote: string;
+  tags?: string[];
   createdAt: number;
   // SM-2 algorithm state
   easeFactor: number;
