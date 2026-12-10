@@ -1,6 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { DictionaryEntry } from '../src/types/vocabulary.ts';
 import { findCeecEntry, formatCeecLevelLabel } from '../src/utils/ceecIndex.ts';
+import { lookupOpenSourceDictionaryFallback } from './opensource-dictionary.ts';
 
 export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -623,38 +624,46 @@ export async function lookupWordWithAI(
     }
   }
 
-  const ai = getGeminiClient();
   const prompt = buildLookupPrompt(query);
 
-  return runWithGeminiModelFallback(MODEL_CANDIDATES_FAST_FIRST, async (candidate) => {
-    const response = await ai.models.generateContent({
-      model: candidate.model,
-      contents: prompt,
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        responseMimeType: 'application/json',
-        responseSchema: dictionarySchema,
-        thinkingConfig: {
-          thinkingLevel: candidate.thinkingLevel,
+  try {
+    const ai = getGeminiClient();
+    return await runWithGeminiModelFallback(MODEL_CANDIDATES_FAST_FIRST, async (candidate) => {
+      const response = await ai.models.generateContent({
+        model: candidate.model,
+        contents: prompt,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: dictionarySchema,
+          thinkingConfig: {
+            thinkingLevel: candidate.thinkingLevel,
+          },
         },
-      },
+      });
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        throw new Error('AI 未回傳有效內容，請稍後再試。');
+      }
+
+      const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
+      if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
+        throw new Error('AI 回傳格式不完整，請重新查詢。');
+      }
+
+      setServerCache(cacheKey, parsed);
+      setServerCache(parsed.word.trim().toLowerCase(), parsed);
+
+      return parsed;
     });
-
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      throw new Error('AI 未回傳有效內容，請稍後再試。');
+  } catch (aiError) {
+    const fallbackEntry = await lookupOpenSourceDictionaryFallback(query);
+    if (fallbackEntry) {
+      return fallbackEntry;
     }
-
-    const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
-    if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
-      throw new Error('AI 回傳格式不完整，請重新查詢。');
-    }
-
-    setServerCache(cacheKey, parsed);
-    setServerCache(parsed.word.trim().toLowerCase(), parsed);
-
-    return parsed;
-  });
+    throw aiError;
+  }
 }
 
 export async function streamLookupWordWithAI(
@@ -685,60 +694,68 @@ export async function streamLookupWordWithAI(
     }
   }
 
-  const ai = getGeminiClient();
   const prompt = buildLookupPrompt(query);
   const preMatch = findCeecEntry(query);
 
-  return runWithGeminiModelFallback(MODEL_CANDIDATES_FAST_FIRST, async (candidate) => {
-    const stream = await ai.models.generateContentStream({
-      model: candidate.model,
-      contents: prompt,
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        responseMimeType: 'application/json',
-        responseSchema: dictionarySchema,
-        thinkingConfig: {
-          thinkingLevel: candidate.thinkingLevel,
+  try {
+    const ai = getGeminiClient();
+    return await runWithGeminiModelFallback(MODEL_CANDIDATES_FAST_FIRST, async (candidate) => {
+      const stream = await ai.models.generateContentStream({
+        model: candidate.model,
+        contents: prompt,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: dictionarySchema,
+          thinkingConfig: {
+            thinkingLevel: candidate.thinkingLevel,
+          },
         },
-      },
-    });
+      });
 
-    let accumulated = '';
-    let lastEmittedFingerprint = '';
+      let accumulated = '';
+      let lastEmittedFingerprint = '';
 
-    for await (const chunk of stream) {
-      const piece = chunk.text;
-      if (!piece) continue;
-      accumulated += piece;
+      for await (const chunk of stream) {
+        const piece = chunk.text;
+        if (!piece) continue;
+        accumulated += piece;
 
-      const partial = extractPartialDictionaryEntry(accumulated);
-      if (partial && partial.word) {
-        if (preMatch) {
-          partial.twHighSchoolLevel = formatCeecLevelLabel(preMatch.level);
-        }
-        const fingerprint = `${partial.word}|${partial.coreSummaryZh ?? ''}|${partial.definitions?.length ?? 0}|${partial.examples?.length ?? 0}|${partial.memoryHook ? 1 : 0}`;
-        if (fingerprint !== lastEmittedFingerprint) {
-          lastEmittedFingerprint = fingerprint;
-          onPartial(partial);
+        const partial = extractPartialDictionaryEntry(accumulated);
+        if (partial && partial.word) {
+          if (preMatch) {
+            partial.twHighSchoolLevel = formatCeecLevelLabel(preMatch.level);
+          }
+          const fingerprint = `${partial.word}|${partial.coreSummaryZh ?? ''}|${partial.definitions?.length ?? 0}|${partial.examples?.length ?? 0}|${partial.memoryHook ? 1 : 0}`;
+          if (fingerprint !== lastEmittedFingerprint) {
+            lastEmittedFingerprint = fingerprint;
+            onPartial(partial);
+          }
         }
       }
+
+      const rawText = accumulated.trim();
+      if (!rawText) {
+        throw new Error('AI 未回傳有效內容，請稍後再試。');
+      }
+
+      const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
+      if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
+        throw new Error('AI 回傳格式不完整，請重新查詢。');
+      }
+
+      setServerCache(cacheKey, parsed);
+      setServerCache(parsed.word.trim().toLowerCase(), parsed);
+
+      return parsed;
+    });
+  } catch (aiError) {
+    const fallbackEntry = await lookupOpenSourceDictionaryFallback(query);
+    if (fallbackEntry) {
+      return fallbackEntry;
     }
-
-    const rawText = accumulated.trim();
-    if (!rawText) {
-      throw new Error('AI 未回傳有效內容，請稍後再試。');
-    }
-
-    const parsed = finalizeDictionaryEntry(JSON.parse(rawText) as DictionaryEntry, query);
-    if (!parsed.word || !Array.isArray(parsed.definitions) || parsed.definitions.length === 0) {
-      throw new Error('AI 回傳格式不完整，請重新查詢。');
-    }
-
-    setServerCache(cacheKey, parsed);
-    setServerCache(parsed.word.trim().toLowerCase(), parsed);
-
-    return parsed;
-  });
+    throw aiError;
+  }
 }
 
 /**
@@ -775,7 +792,14 @@ export async function batchLookupWordsWithAI(rawWords: string[]): Promise<{
     };
   }
 
-  const ai = getGeminiClient();
+  let ai: GoogleGenAI | null = null;
+  let clientInitError: unknown = null;
+  try {
+    ai = getGeminiClient();
+  } catch (err) {
+    clientInitError = err;
+  }
+
   const failedWords: string[] = [];
 
   // Process up to 8 words in a single merged AI call
@@ -793,57 +817,75 @@ export async function batchLookupWordsWithAI(rawWords: string[]): Promise<{
     const prompt = `請一次為以下 ${chunk.length} 個單字各產出一筆精簡高效率的高中英漢字典條目（依順序回傳 JSON 陣列，共 ${chunk.length} 筆）：\n${wordHints}`;
 
     let chunkSuccess = false;
-    let chunkError: unknown;
+    let chunkError: unknown = clientInitError;
 
-    try {
-      const parsedList = await runWithGeminiModelFallback(
-        MODEL_CANDIDATES_FAST_FIRST,
-        async (candidate) => {
-          const response = await ai.models.generateContent({
-            model: candidate.model,
-            contents: prompt,
-            config: {
-              systemInstruction: SYSTEM_INSTRUCTION,
-              responseMimeType: 'application/json',
-              responseSchema: batchDictionarySchema,
-              thinkingConfig: {
-                thinkingLevel: candidate.thinkingLevel,
+    if (ai) {
+      try {
+        const parsedList = await runWithGeminiModelFallback(
+          MODEL_CANDIDATES_FAST_FIRST,
+          async (candidate) => {
+            const response = await ai.models.generateContent({
+              model: candidate.model,
+              contents: prompt,
+              config: {
+                systemInstruction: SYSTEM_INSTRUCTION,
+                responseMimeType: 'application/json',
+                responseSchema: batchDictionarySchema,
+                thinkingConfig: {
+                  thinkingLevel: candidate.thinkingLevel,
+                },
               },
-            },
-          });
+            });
 
-          const rawText = response.text?.trim();
-          if (!rawText) {
-            throw new Error('AI 未回傳批次查詢結果。');
+            const rawText = response.text?.trim();
+            if (!rawText) {
+              throw new Error('AI 未回傳批次查詢結果。');
+            }
+            const list = JSON.parse(rawText) as DictionaryEntry[];
+            if (!Array.isArray(list) || list.length === 0) {
+              throw new Error('批次查詢回傳格式不正確。');
+            }
+            return list;
           }
-          const list = JSON.parse(rawText) as DictionaryEntry[];
-          if (!Array.isArray(list) || list.length === 0) {
-            throw new Error('批次查詢回傳格式不正確。');
+        );
+
+        parsedList.forEach((rawEntry, idx) => {
+          if (!rawEntry?.word || !Array.isArray(rawEntry.definitions) || rawEntry.definitions.length === 0) {
+            return;
           }
-          return list;
-        }
-      );
+          const originalWord = chunk[idx] ?? rawEntry.word;
+          const finalized = finalizeDictionaryEntry(rawEntry, originalWord);
+          const wordKey = finalized.word.trim().toLowerCase();
+          setServerCache(wordKey, finalized);
+          setServerCache(originalWord.toLowerCase(), finalized);
+          resolvedMap.set(wordKey, finalized);
+          resolvedMap.set(originalWord.toLowerCase(), finalized);
+        });
 
-      parsedList.forEach((rawEntry, idx) => {
-        if (!rawEntry?.word || !Array.isArray(rawEntry.definitions) || rawEntry.definitions.length === 0) {
-          return;
-        }
-        const originalWord = chunk[idx] ?? rawEntry.word;
-        const finalized = finalizeDictionaryEntry(rawEntry, originalWord);
-        const wordKey = finalized.word.trim().toLowerCase();
-        setServerCache(wordKey, finalized);
-        setServerCache(originalWord.toLowerCase(), finalized);
-        resolvedMap.set(wordKey, finalized);
-        resolvedMap.set(originalWord.toLowerCase(), finalized);
-      });
-
-      chunkSuccess = true;
-    } catch (error) {
-      chunkError = error;
+        chunkSuccess = true;
+      } catch (error) {
+        chunkError = error;
+      }
     }
 
-    if (!chunkSuccess && chunkError && resolvedMap.size === 0) {
-      throw chunkError;
+    if (!chunkSuccess) {
+      const fallbackEntries = await Promise.all(
+        chunk.map(async (w) => ({
+          original: w,
+          entry: await lookupOpenSourceDictionaryFallback(w),
+        }))
+      );
+      let anyFallbackResolved = false;
+      for (const item of fallbackEntries) {
+        if (item.entry) {
+          anyFallbackResolved = true;
+          resolvedMap.set(item.original.toLowerCase(), item.entry);
+          resolvedMap.set(item.entry.word.trim().toLowerCase(), item.entry);
+        }
+      }
+      if (!anyFallbackResolved && chunkError && resolvedMap.size === 0) {
+        throw chunkError;
+      }
     }
 
     for (const w of chunk) {

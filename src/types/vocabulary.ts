@@ -40,6 +40,8 @@ export interface DictionaryEntry {
   synonyms: string[];
   confusables: ConfusableWord[];
   examTipZh: string;
+  isFallback?: boolean;
+  fallbackProvider?: string;
 }
 
 export type CardStatus = 'new' | 'learning' | 'review' | 'mastered';

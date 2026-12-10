@@ -1,11 +1,11 @@
-import { BookmarkCheck, BookmarkPlus, RefreshCw, Volume2 } from 'lucide-react';
+import { AlertTriangle, BookmarkCheck, BookmarkPlus, RefreshCw, Sparkles, Volume2 } from 'lucide-react';
 import type { DictionaryEntry, SrsCard } from '../types/vocabulary';
 import { speakEnglish } from '../utils/speech';
 import { formatDueRelative, getStatusLabelZh } from '../utils/srs';
 import { normalizeTags } from '../utils/tags';
 import { CardTagEditor } from './CardTagEditor';
 
-export type LookupSourceType = 'offline' | 'local' | 'shared' | 'ai';
+export type LookupSourceType = 'offline' | 'local' | 'shared' | 'ai' | 'fallback';
 
 interface DictionaryEntryViewProps {
   entry: Partial<DictionaryEntry> & { word: string };
@@ -46,6 +46,8 @@ function getSourceLabelText(source?: LookupSourceType | null, isStreaming?: bool
       return '全站共用快取';
     case 'ai':
       return 'AI 即時解析';
+    case 'fallback':
+      return '開源辭典備援';
     default:
       return null;
   }
@@ -67,9 +69,14 @@ export function DictionaryEntryView({
   const wordFamily = Array.isArray(entry.wordFamily) ? entry.wordFamily : [];
   const synonyms = Array.isArray(entry.synonyms) ? entry.synonyms : [];
   const confusables = Array.isArray(entry.confusables) ? entry.confusables : [];
+  const isFallbackEntry = Boolean(entry.isFallback || lookupSource === 'fallback');
   const isCompleteEntry =
     !isStreaming &&
-    Boolean(entry.word && entry.coreSummaryZh && definitions.length > 0 && entry.memoryHook);
+    Boolean(
+      entry.word &&
+        definitions.length > 0 &&
+        (isFallbackEntry || (entry.coreSummaryZh && entry.memoryHook))
+    );
   const sourceLabel = getSourceLabelText(lookupSource, isStreaming);
 
   return (
@@ -143,11 +150,15 @@ export function DictionaryEntryView({
             type="button"
             onClick={() => onLookupWord(entry.word, true)}
             disabled={isRefreshing || isStreaming}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
-            title="使用 AI 重新整理此單字解析"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700 ${
+              isFallbackEntry
+                ? 'text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 font-semibold'
+                : 'text-slate-600 hover:text-slate-900 border border-slate-200 hover:border-slate-300'
+            }`}
+            title={isFallbackEntry ? '離峰時點擊升級為完整 AI 中文解析與字根記憶法' : '使用 AI 重新整理此單字解析'}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing || isStreaming ? 'animate-spin' : ''}`} />
-            <span>重新 AI 解析</span>
+            <span>{isFallbackEntry ? '升級完整 AI 解析' : '重新 AI 解析'}</span>
           </button>
 
           {savedCard ? (
@@ -173,6 +184,34 @@ export function DictionaryEntryView({
         </div>
       </div>
 
+      {isFallbackEntry && !isStreaming ? (
+        <div
+          role="status"
+          className="mt-5 rounded-lg border border-amber-200 bg-amber-50/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-amber-900 leading-relaxed space-y-0.5">
+              <div className="font-semibold">
+                目前為開源辭典備援模式（{entry.fallbackProvider || 'Open Dictionary'}）
+              </div>
+              <p className="text-amber-800">
+                因 AI 服務尖峰忙碌或暫時無法連線，已自動改由免金鑰開源辭典載入音標、詞性、釋義與例句，並結合教育部詞彙分級；您仍可先加入單字卡，待離峰時點「升級完整 AI 解析」補齊繁中詳解。
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isRefreshing}
+            onClick={() => onLookupWord(entry.word, true)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>升級完整 AI 解析</span>
+          </button>
+        </div>
+      ) : null}
+
       {savedCard && onUpdateCardTags ? (
         <div className="py-3.5 border-b border-slate-200">
           <CardTagEditor
@@ -186,7 +225,9 @@ export function DictionaryEntryView({
 
       {/* Stage 1: Core Summary */}
       <div className="py-5 border-b border-slate-200">
-        <h3 className="text-xs font-semibold tracking-wide text-slate-500 mb-1.5">核心語意總覽</h3>
+        <h3 className="text-xs font-semibold tracking-wide text-slate-500 mb-1.5">
+          {isFallbackEntry ? '備援查詢摘要' : '核心語意總覽'}
+        </h3>
         {entry.coreSummaryZh ? (
           <p className="text-base leading-relaxed text-slate-800 max-w-prose">{entry.coreSummaryZh}</p>
         ) : (
@@ -254,7 +295,9 @@ export function DictionaryEntryView({
 
       {/* Stage 2: Contextual Examples */}
       <section className="py-6 border-b border-slate-200">
-        <h3 className="text-sm font-semibold text-slate-900 mb-4">AI 精選學測語境例句</h3>
+        <h3 className="text-sm font-semibold text-slate-900 mb-4">
+          {isFallbackEntry ? '開源辭典真實例句' : 'AI 精選學測語境例句'}
+        </h3>
         {examples.length > 0 ? (
           <ol className="space-y-5">
             {examples.map((ex, idx) => (
@@ -289,7 +332,11 @@ export function DictionaryEntryView({
             <div className="h-14 w-full bg-slate-100 rounded-lg" />
           </div>
         ) : (
-          <p className="text-sm text-slate-500">暫無例句。</p>
+          <p className="text-sm text-slate-500">
+            {isFallbackEntry
+              ? '此備援詞條暫無提供例句，離峰後點「升級完整 AI 解析」可生成學測例句。'
+              : '暫無例句。'}
+          </p>
         )}
       </section>
 
@@ -319,7 +366,11 @@ export function DictionaryEntryView({
               <div className="h-4 w-1/2 bg-slate-100 rounded" />
             </div>
           ) : (
-            <p className="text-sm text-slate-500">暫無常見詞族變化。</p>
+            <p className="text-sm text-slate-500">
+              {isFallbackEntry
+                ? '備援模式暫未提供衍生詞族，離峰後點「升級完整 AI 解析」即可補全。'
+                : '暫無常見詞族變化。'}
+            </p>
           )}
 
           {synonyms.length > 0 ? (
@@ -369,7 +420,11 @@ export function DictionaryEntryView({
               <div className="h-4 w-5/6 bg-slate-100 rounded" />
             </div>
           ) : (
-            <p className="text-sm text-slate-500">此單字拼寫辨識度高，較無常見混淆字。</p>
+            <p className="text-sm text-slate-500">
+              {isFallbackEntry
+                ? '備援模式暫未提供易混淆字辨析，離峰後點「升級完整 AI 解析」即可補全。'
+                : '此單字拼寫辨識度高，較無常見混淆字。'}
+            </p>
           )}
         </div>
       </section>

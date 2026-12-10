@@ -376,46 +376,49 @@ export default function App() {
   ) {
     const normalizedQuery = rawQuery.trim().toLowerCase();
     const canonicalKey = entry.word.trim().toLowerCase();
+    const isFallback = source === 'fallback' || Boolean(entry.isFallback);
 
     setCurrentEntry(entry);
     setStreamingEntry(null);
-    setLookupSource(source);
+    setLookupSource(isFallback ? 'fallback' : source);
 
-    setLookupCache((prev) => {
-      const updated = {
-        ...prev,
-        [normalizedQuery]: entry,
-        [canonicalKey]: entry,
-      };
-      saveLookupCache(updated);
-      return updated;
-    });
+    if (!isFallback) {
+      setLookupCache((prev) => {
+        const updated = {
+          ...prev,
+          [normalizedQuery]: entry,
+          [canonicalKey]: entry,
+        };
+        saveLookupCache(updated);
+        return updated;
+      });
 
-    void saveEntriesToIndexedCache([
-      { key: normalizedQuery, entry },
-      { key: canonicalKey, entry },
-    ]);
+      void saveEntriesToIndexedCache([
+        { key: normalizedQuery, entry },
+        { key: canonicalKey, entry },
+      ]);
+
+      if (deckRef.current.some((c) => c.id === canonicalKey)) {
+        const nextDeck = deckRef.current.map((c) => (c.id === canonicalKey ? { ...c, entry } : c));
+        deckRef.current = nextDeck;
+        setDeck(nextDeck);
+        saveDeck(nextDeck);
+
+        const uid = cloudUserIdRef.current;
+        if (uid && knownCloudIdsRef.current.has(canonicalKey)) {
+          void loadUserCloudSync().then((m) =>
+            m.cloudUpdateCardEntry(uid, canonicalKey, entry).catch((err) => {
+              setSyncError(formatCloudSyncError(err));
+            })
+          );
+        }
+      }
+    }
 
     setRecentWords((prev) => {
       const next = [entry.word, ...prev.filter((w) => w.toLowerCase() !== canonicalKey)];
       return next.slice(0, 8);
     });
-
-    if (deckRef.current.some((c) => c.id === canonicalKey)) {
-      const nextDeck = deckRef.current.map((c) => (c.id === canonicalKey ? { ...c, entry } : c));
-      deckRef.current = nextDeck;
-      setDeck(nextDeck);
-      saveDeck(nextDeck);
-
-      const uid = cloudUserIdRef.current;
-      if (uid && knownCloudIdsRef.current.has(canonicalKey)) {
-        void loadUserCloudSync().then((m) =>
-          m.cloudUpdateCardEntry(uid, canonicalKey, entry).catch((err) => {
-            setSyncError(formatCloudSyncError(err));
-          })
-        );
-      }
-    }
   }
 
   async function runStreamingLookup(
@@ -554,12 +557,15 @@ export default function App() {
         }
       }
 
-      // Layer 4: Real-Time Two-Stage Streaming AI Lookup
+      // Layer 4: Real-Time Two-Stage Streaming AI Lookup (with Open Dictionary Fallback)
       const entry = await runStreamingLookup(trimmed, forceRefresh, controller.signal, requestId);
       if (requestId !== activeRequestIdRef.current) return;
 
-      commitCachedEntry(entry, trimmed, 'ai');
-      void sharedMod.saveSharedDictionaryEntry(entry, trimmed, forceRefresh);
+      const resolvedSource: LookupSourceType = entry.isFallback ? 'fallback' : 'ai';
+      commitCachedEntry(entry, trimmed, resolvedSource);
+      if (!entry.isFallback) {
+        void sharedMod.saveSharedDictionaryEntry(entry, trimmed, forceRefresh);
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         return;
@@ -908,10 +914,12 @@ export default function App() {
         if (response.ok && Array.isArray(payload.entries)) {
           for (const entry of payload.entries) {
             newEntries.push(entry);
-            const canonical = entry.word.trim().toLowerCase();
-            nextCache[canonical] = entry;
-            idbItems.push({ key: canonical, entry });
-            void sharedMod.saveSharedDictionaryEntry(entry);
+            if (!entry.isFallback) {
+              const canonical = entry.word.trim().toLowerCase();
+              nextCache[canonical] = entry;
+              idbItems.push({ key: canonical, entry });
+              void sharedMod.saveSharedDictionaryEntry(entry);
+            }
           }
           if (Array.isArray(payload.failedWords)) {
             failedWords.push(...payload.failedWords);
