@@ -85,6 +85,20 @@ export default defineConfig(() => {
               },
             },
             {
+              urlPattern: /\/vocab-cache\/.*\.json/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'lexiatlas-preloaded-vocab-packs',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
               urlPattern: /\/api\/lookup\?word=.*/i,
               handler: 'NetworkFirst',
               options: {

@@ -1,10 +1,30 @@
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Sparkles, Volume2, XCircle } from 'lucide-react';
-import { Fragment, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  BookOpenCheck,
+  CheckCircle2,
+  ListChecks,
+  Loader2,
+  PenLine,
+  RefreshCw,
+  Sparkles,
+  Volume2,
+  XCircle,
+} from 'lucide-react';
+import { Fragment, lazy, Suspense, useMemo, useState } from 'react';
 import type { CeecLevel } from '../data/ceecVocab';
 import { STARTER_VOCABULARY } from '../data/starterVocabulary';
 import type { ClozeQuizData, SrsCard } from '../types/vocabulary';
 import { pickRandomCeecWords } from '../utils/ceecIndex';
 import { speakEnglish } from '../utils/speech';
+
+const VocabMcqQuiz = lazy(() =>
+  import('./VocabMcqQuiz').then((m) => ({ default: m.VocabMcqQuiz }))
+);
+const WritingPracticeWorkspace = lazy(() =>
+  import('./WritingPracticeWorkspace').then((m) => ({ default: m.WritingPracticeWorkspace }))
+);
+
+type QuizSubMode = 'cloze' | 'mcq' | 'writing';
 
 interface ClozeQuizWorkspaceProps {
   deck: SrsCard[];
@@ -24,6 +44,7 @@ export function ClozeQuizWorkspace({
   onApplyQuizPenalty,
   onGoToReview,
 }: ClozeQuizWorkspaceProps) {
+  const [subMode, setSubMode] = useState<QuizSubMode>('cloze');
   const [sourceMode, setSourceMode] = useState<'priority' | 'all' | 'ceec'>('priority');
   const [ceecLevel, setCeecLevel] = useState<CeecLevel | 'all'>(4);
   const [ceecDrawTick, setCeecDrawTick] = useState(0);
@@ -209,20 +230,97 @@ export function ClozeQuizWorkspace({
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
-      {/* Quiz Setup Header */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 md:p-8 shadow-xs space-y-5">
-        <div className="space-y-2">
-          <div className="text-xs font-medium text-slate-500">
-            學測大考題型實戰 · 結合個人 SRS 單字庫自動出題
-          </div>
-          <h1 className="font-display-serif text-2xl md:text-3xl font-bold text-slate-900 tracking-tight">
-            AI 學測文意選填實戰測驗
+    <div className="max-w-4xl mx-auto space-y-6">
+      {/* Sub-mode Switcher */}
+      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display-serif text-lg font-bold text-slate-900">
+            學測實戰測驗中心
           </h1>
-          <p className="text-sm md:text-base text-slate-600 leading-relaxed max-w-prose">
-            系統會從您的單字庫挑選字彙，由 AI 編寫一篇貼近學測閱讀風格的短文。答錯的單字將自動排回今日間隔複習清單加強記憶。
+          <p className="text-xs text-slate-500">
+            自由切換文意選填、離線四選一速測與中譯英寫作批改
           </p>
         </div>
+
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setSubMode('cloze')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              subMode === 'cloze'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BookOpenCheck className="w-3.5 h-3.5 text-sky-700" />
+            <span>文意選填 AI 文章</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubMode('mcq')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              subMode === 'mcq'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ListChecks className="w-3.5 h-3.5 text-sky-700" />
+            <span>學測詞彙四選一</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubMode('writing')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              subMode === 'writing'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <PenLine className="w-3.5 h-3.5 text-sky-700" />
+            <span>中譯英／寫作批改</span>
+          </button>
+        </div>
+      </div>
+
+      {subMode === 'mcq' ? (
+        <Suspense
+          fallback={
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              正在載入學測詞彙四選一模組...
+            </div>
+          }
+        >
+          <VocabMcqQuiz
+            deck={deck}
+            onApplyQuizPenalty={onApplyQuizPenalty}
+            onGoToReview={onGoToReview}
+          />
+        </Suspense>
+      ) : subMode === 'writing' ? (
+        <Suspense
+          fallback={
+            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+              正在載入中譯英／AI 寫作批改模組...
+            </div>
+          }
+        >
+          <WritingPracticeWorkspace deck={deck} onGoToReview={onGoToReview} />
+        </Suspense>
+      ) : (
+        <>
+          {/* Quiz Setup Header */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 md:p-8 shadow-xs space-y-5">
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-slate-500">
+                學測大考題型實戰 · 結合個人 SRS 單字庫自動出題
+              </div>
+              <h2 className="font-display-serif text-2xl md:text-3xl font-bold text-slate-900 tracking-tight">
+                AI 學測文意選填實戰測驗
+              </h2>
+              <p className="text-sm md:text-base text-slate-600 leading-relaxed max-w-prose">
+                系統會從您的單字庫挑選字彙，由 AI 編寫一篇貼近學測閱讀風格的短文。答錯的單字將自動排回今日間隔複習清單加強記憶。
+              </p>
+            </div>
 
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-3">
@@ -521,6 +619,8 @@ export function ClozeQuizWorkspace({
           )}
         </section>
       ) : null}
+        </>
+      )}
     </div>
   );
 }

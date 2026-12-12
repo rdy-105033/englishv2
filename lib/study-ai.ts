@@ -1,5 +1,10 @@
 import { ThinkingLevel, Type } from '@google/genai';
-import type { ClozeQuizData, ImageScanResult } from '../src/types/vocabulary.ts';
+import type {
+  ClozeQuizData,
+  ImageScanResult,
+  WritingGradeResult,
+  WritingPromptData,
+} from '../src/types/vocabulary.ts';
 import { findCeecEntry, formatCeecLevelLabel } from '../src/utils/ceecIndex.ts';
 import { getGeminiClient, runWithGeminiModelFallback } from './dictionary-ai.ts';
 
@@ -259,5 +264,226 @@ ${params.topicHint ? `文章主題偏好：${params.topicHint}` : '文章主題�
       throw new Error('生成的測驗格式不完整，請重新出題。');
     }
     return parsed;
+  });
+}
+
+const writingPromptSchema = {
+  type: Type.OBJECT,
+  properties: {
+    exerciseType: { type: Type.STRING, description: 'translation or sentence' },
+    topicTag: { type: Type.STRING, description: 'Short Traditional Chinese topic tag.' },
+    chinesePrompt: {
+      type: Type.STRING,
+      description: 'Natural GSAT-style Traditional Chinese translation prompt or sentence-writing instruction.',
+    },
+    targetWords: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'The exact English target words required in the response.',
+    },
+    grammarHintZh: {
+      type: Type.STRING,
+      description: 'Concise Traditional Chinese hint on sentence structure or collocation.',
+    },
+    referenceAnswers: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: '2 natural model English sentences using the target words.',
+    },
+  },
+  required: [
+    'exerciseType',
+    'topicTag',
+    'chinesePrompt',
+    'targetWords',
+    'grammarHintZh',
+    'referenceAnswers',
+  ],
+};
+
+const writingGradeSchema = {
+  type: Type.OBJECT,
+  properties: {
+    overallBandZh: {
+      type: Type.STRING,
+      description: 'Concise band grade e.g. A（道地佳句）, B+（語意準確）, B（可再精進）, C（需修正文法）.',
+    },
+    grammarScore: { type: Type.INTEGER, description: 'Integer 0 to 5.' },
+    usageScore: { type: Type.INTEGER, description: 'Integer 0 to 5.' },
+    usedTargetWords: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          word: { type: Type.STRING },
+          usedCorrectly: { type: Type.BOOLEAN },
+          noteZh: { type: Type.STRING },
+        },
+        required: ['word', 'usedCorrectly', 'noteZh'],
+      },
+    },
+    corrections: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          original: { type: Type.STRING },
+          revised: { type: Type.STRING },
+          reasonZh: { type: Type.STRING },
+        },
+        required: ['original', 'revised', 'reasonZh'],
+      },
+    },
+    feedbackZh: {
+      type: Type.STRING,
+      description: 'Encouraging, specific GSAT writing teacher feedback in Traditional Chinese.',
+    },
+    upgradedSentenceEn: {
+      type: Type.STRING,
+      description: 'Polished Band-A GSAT English sentence retaining the student intent.',
+    },
+    upgradedNoteZh: {
+      type: Type.STRING,
+      description: 'Short explanation of what made the upgraded sentence more natural/high-scoring.',
+    },
+  },
+  required: [
+    'overallBandZh',
+    'grammarScore',
+    'usageScore',
+    'usedTargetWords',
+    'corrections',
+    'feedbackZh',
+    'upgradedSentenceEn',
+    'upgradedNoteZh',
+  ],
+};
+
+export async function generateWritingExercise(params: {
+  targetWords: { word: string; partOfSpeech: string; meaningZh: string }[];
+  exerciseType?: 'translation' | 'sentence';
+}): Promise<WritingPromptData> {
+  const cleanWords = params.targetWords.filter((w) => w.word.trim().length > 0).slice(0, 3);
+  if (cleanWords.length === 0) {
+    const err = new Error('請至少提供 1 個目標單字以建立練習題。') as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const exerciseType = params.exerciseType === 'sentence' ? 'sentence' : 'translation';
+  const ai = getGeminiClient();
+  const wordListText = cleanWords
+    .map((w) => `- ${w.word} (${w.partOfSpeech}): ${w.meaningZh}`)
+    .join('\n');
+
+  const prompt =
+    exerciseType === 'translation'
+      ? `請為台灣高中生設計一題仿學測「中譯英」單句練習，必須自然使用以下目標單字：
+${wordListText}
+規則：
+1. chinesePrompt 為一句貼近學測時事、教育或生活議論的流暢繁體中文句子（約 22–38 字），讓學生翻譯成英文時能自然用到上述 targetWords。
+2. grammarHintZh 簡短提示核心句型與搭配詞用法（不超過 55 字）。
+3. referenceAnswers 提供 2 個正確英文參考答案（第一句精準簡潔、第二句進階高分寫法）。`
+      : `請為台灣高中生設計一題「目標字英文造句」練習，要求學生將以下目標單字寫成一句有意義的高中作文級英文句子：
+${wordListText}
+規則：
+1. chinesePrompt 用繁體中文簡述一個情境或寫作要求（約 20–38 字），引導學生把 targetWords 串成完整句子。
+2. grammarHintZh 簡短提示句型或搭配詞注意點（不超過 55 字）。
+3. referenceAnswers 提供 2 個道地的示範英文造句。`;
+
+  return runWithGeminiModelFallback(STUDY_MODEL_CANDIDATES, async (candidate) => {
+    const response = await ai.models.generateContent({
+      model: candidate.model,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: writingPromptSchema,
+        thinkingConfig: {
+          thinkingLevel: candidate.thinkingLevel,
+        },
+      },
+    });
+
+    const rawText = response.text?.trim();
+    if (!rawText) {
+      throw new Error('AI 未能產出寫作題目，請稍後再試。');
+    }
+
+    const parsed = JSON.parse(rawText) as WritingPromptData;
+    if (!parsed.chinesePrompt || !Array.isArray(parsed.referenceAnswers)) {
+      throw new Error('寫作題目格式不完整，請重新出題。');
+    }
+
+    return {
+      ...parsed,
+      exerciseType,
+      targetWords:
+        Array.isArray(parsed.targetWords) && parsed.targetWords.length > 0
+          ? parsed.targetWords
+          : cleanWords.map((w) => w.word),
+    };
+  });
+}
+
+export async function gradeWritingResponse(params: {
+  chinesePrompt: string;
+  targetWords: string[];
+  userAnswer: string;
+}): Promise<WritingGradeResult> {
+  const userAnswer = params.userAnswer.trim();
+  if (userAnswer.length < 4) {
+    const err = new Error('請輸入完整的英文句子再送出批改。') as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
+  if (userAnswer.length > 600) {
+    const err = new Error('句子過長，請精簡在 600 字元以內。') as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const ai = getGeminiClient();
+  const targetsText = params.targetWords.join(', ');
+
+  const prompt = `你是台灣高中學測英文閱卷老師，請批改以下學生的中譯英／造句作答：
+中文題目或情境：${params.chinesePrompt}
+要求使用的目標單字：${targetsText}
+學生作答：${userAnswer}
+
+評分與批改規則（一律使用台灣繁體中文）：
+1. grammarScore（0–5 分）與 usageScore（0–5 分）比照大考中心翻譯／句子寫作標準客觀給分。
+2. usedTargetWords 逐一檢查每個目標單字（含合理詞形變化）是否正確使用並給一句短評。
+3. corrections 列出需要修正的文法、拼字、介系詞或中式英文片段（若完全正確可回傳空陣列）。
+4. upgradedSentenceEn 提供保留學生原意但更道地流暢的學測 A 級潤飾例句。`;
+
+  return runWithGeminiModelFallback(STUDY_MODEL_CANDIDATES, async (candidate) => {
+    const response = await ai.models.generateContent({
+      model: candidate.model,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: writingGradeSchema,
+        thinkingConfig: {
+          thinkingLevel: candidate.thinkingLevel,
+        },
+      },
+    });
+
+    const rawText = response.text?.trim();
+    if (!rawText) {
+      throw new Error('AI 批改未回傳結果，請稍後再試。');
+    }
+
+    const parsed = JSON.parse(rawText) as WritingGradeResult;
+    if (!parsed.feedbackZh || !parsed.upgradedSentenceEn) {
+      throw new Error('批改結果格式不完整，請再試一次。');
+    }
+    return {
+      ...parsed,
+      grammarScore: Math.max(0, Math.min(5, Math.round(Number(parsed.grammarScore) || 0))),
+      usageScore: Math.max(0, Math.min(5, Math.round(Number(parsed.usageScore) || 0))),
+      corrections: Array.isArray(parsed.corrections) ? parsed.corrections : [],
+      usedTargetWords: Array.isArray(parsed.usedTargetWords) ? parsed.usedTargetWords : [],
+    };
   });
 }

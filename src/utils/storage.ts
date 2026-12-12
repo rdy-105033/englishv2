@@ -173,3 +173,39 @@ export function saveLookupCache(cache: Record<string, DictionaryEntry>): void {
     // Ignore quota failures; IndexedDB holds full 5000-entry local cache
   }
 }
+
+const GOALS_STORAGE_KEY = 'lexiatlas_study_goals_v1';
+
+export function loadStudyGoals(): { dailyNewTarget: number; dailyReviewTarget: number } {
+  const defaults = { dailyNewTarget: 10, dailyReviewTarget: 25 };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(GOALS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<{ dailyNewTarget: number; dailyReviewTarget: number }>;
+    return {
+      dailyNewTarget:
+        typeof parsed.dailyNewTarget === 'number' && parsed.dailyNewTarget >= 1 && parsed.dailyNewTarget <= 200
+          ? Math.round(parsed.dailyNewTarget)
+          : defaults.dailyNewTarget,
+      dailyReviewTarget:
+        typeof parsed.dailyReviewTarget === 'number' &&
+        parsed.dailyReviewTarget >= 1 &&
+        parsed.dailyReviewTarget <= 500
+          ? Math.round(parsed.dailyReviewTarget)
+          : defaults.dailyReviewTarget,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveStudyGoals(goals: { dailyNewTarget: number; dailyReviewTarget: number }): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GOALS_STORAGE_KEY, JSON.stringify(goals));
+  } catch {
+    // Ignore storage error
+  }
+}
+

@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   CheckSquare,
@@ -8,19 +9,23 @@ import {
   Edit3,
   FolderCog,
   Loader2,
+  Minus,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Sparkles,
   Tag,
+  Target,
   Trash2,
   Upload,
   Volume2,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import type { CardStatus, DictionaryEntry, SrsCard } from '../types/vocabulary';
-import { CEEC_LEVEL_COUNTS } from '../utils/ceecIndex';
+import type { CardStatus, DictionaryEntry, SrsCard, StudyGoals } from '../types/vocabulary';
+import { CEEC_LEVEL_COUNTS, findCeecEntry } from '../utils/ceecIndex';
 import { speakEnglish } from '../utils/speech';
 import {
   formatDueRelative,
@@ -45,6 +50,13 @@ import type { ReviewCategoryScope } from './SrsReviewWorkspace';
 
 interface WordbookWorkspaceProps {
   deck: SrsCard[];
+  todayNewCount?: number;
+  todayReviewCount?: number;
+  studyGoals?: StudyGoals;
+  onUpdateStudyGoals?: (goals: StudyGoals) => void;
+  onUpgradeFallbackCards?: (
+    cardIds: string[]
+  ) => Promise<{ upgradedCount: number; stillFallbackCount: number }>;
   cloudUser?: CloudUserInfo | null;
   syncState?: CloudSyncState;
   syncError?: string | null;
@@ -71,12 +83,17 @@ interface WordbookWorkspaceProps {
   onRestoreStarterPack: () => void;
 }
 
-type FilterOption = 'all' | 'due' | CardStatus;
+type FilterOption = 'all' | 'due' | 'fallback' | CardStatus;
 type TagFilterOption = 'all' | '__untagged__' | string;
 type WordbookView = 'my-deck' | 'ceec-bank';
 
 export function WordbookWorkspace({
   deck,
+  todayNewCount = 0,
+  todayReviewCount = 0,
+  studyGoals = { dailyNewTarget: 10, dailyReviewTarget: 25 },
+  onUpdateStudyGoals,
+  onUpgradeFallbackCards,
   cloudUser = null,
   syncState = 'idle',
   syncError = null,
@@ -118,6 +135,11 @@ export function WordbookWorkspace({
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteTag, setConfirmDeleteTag] = useState<string | null>(null);
 
+  // Batch fallback upgrade & daily goals state
+  const [isUpgradingFallback, setIsUpgradingFallback] = useState(false);
+  const [upgradeFeedback, setUpgradeFeedback] = useState<string | null>(null);
+  const [isEditingGoals, setIsEditingGoals] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -132,6 +154,41 @@ export function WordbookWorkspace({
   const dueCount = deck.filter((c) => isCardDue(c, now)).length;
   const learningCount = deck.filter((c) => c.status === 'learning' || c.status === 'review').length;
   const masteredCount = deck.filter((c) => c.status === 'mastered').length;
+  const fallbackCards = useMemo(() => deck.filter((c) => Boolean(c.entry.isFallback)), [deck]);
+
+  const stubbornCards = useMemo(
+    () =>
+      [...deck]
+        .filter((c) => c.lapses >= 1)
+        .sort((a, b) => b.lapses - a.lapses || a.easeFactor - b.easeFactor || a.dueAt - b.dueAt),
+    [deck]
+  );
+
+  const ceecCoverage = useMemo(() => {
+    const levels = [3, 4, 5, 6] as const;
+    const map: Record<3 | 4 | 5 | 6, { saved: number; mastered: number; total: number }> = {
+      3: { saved: 0, mastered: 0, total: CEEC_LEVEL_COUNTS[3] },
+      4: { saved: 0, mastered: 0, total: CEEC_LEVEL_COUNTS[4] },
+      5: { saved: 0, mastered: 0, total: CEEC_LEVEL_COUNTS[5] },
+      6: { saved: 0, mastered: 0, total: CEEC_LEVEL_COUNTS[6] },
+    };
+    for (const card of deck) {
+      const match = findCeecEntry(card.entry.word);
+      if (match) {
+        map[match.level].saved += 1;
+        if (card.status === 'mastered') {
+          map[match.level].mastered += 1;
+        }
+      }
+    }
+    const labels: Record<3 | 4 | 5 | 6, string> = {
+      3: '第 3 級 · 基礎核心',
+      4: '第 4 級 · 學測核心',
+      5: '第 5 級 · 學測高頻',
+      6: '第 6 級 · 分科進階',
+    };
+    return levels.map((lv) => ({ level: lv, label: labels[lv], ...map[lv] }));
+  }, [deck]);
 
   const tagSummaries = useMemo(() => extractDeckTagSummaries(deck, now), [deck, now]);
   const availableTagNames = useMemo(() => tagSummaries.map((t) => t.name), [tagSummaries]);
@@ -157,6 +214,8 @@ export function WordbookWorkspace({
       .filter((card) => {
         if (filter === 'due') {
           if (!isCardDue(card, now)) return false;
+        } else if (filter === 'fallback') {
+          if (!card.entry.isFallback) return false;
         } else if (filter !== 'all') {
           if (card.status !== filter) return false;
         }
@@ -176,6 +235,32 @@ export function WordbookWorkspace({
       })
       .sort((a, b) => a.dueAt - b.dueAt);
   }, [deck, filter, tagFilter, now, searchQuery]);
+
+  async function handleRunBatchUpgrade() {
+    if (!onUpgradeFallbackCards || fallbackCards.length === 0 || isUpgradingFallback) return;
+    setIsUpgradingFallback(true);
+    setUpgradeFeedback(null);
+    try {
+      const { upgradedCount, stillFallbackCount } = await onUpgradeFallbackCards(
+        fallbackCards.map((c) => c.id)
+      );
+      if (upgradedCount > 0 && stillFallbackCount === 0) {
+        setUpgradeFeedback(`已成功將全部 ${upgradedCount} 張單字卡升級為完整 AI 解析與記憶法。`);
+      } else if (upgradedCount > 0) {
+        setUpgradeFeedback(
+          `已升級 ${upgradedCount} 張單字卡；另有 ${stillFallbackCount} 張因目前伺服器限流或連線限制暫維持基礎版本。`
+        );
+      } else {
+        setUpgradeFeedback(
+          '目前 AI 服務暫時無法完成升級（可能遇到尖峰限流），原有基礎單字卡皆已保留，可稍後再試。'
+        );
+      }
+    } catch {
+      setUpgradeFeedback('批次升級時發生錯誤，請稍後再試。');
+    } finally {
+      setIsUpgradingFallback(false);
+    }
+  }
 
   const selectedCard =
     deck.find((c) => c.id === selectedCardId) ?? filteredDeck[0] ?? null;
@@ -340,6 +425,295 @@ export function WordbookWorkspace({
           <div className="font-mono-tabular text-3xl font-bold text-emerald-700 mt-1">
             {masteredCount}
           </div>
+        </div>
+      </section>
+
+      {/* Batch Fallback Upgrade Banner */}
+      {(fallbackCards.length > 0 && onUpgradeFallbackCards) || upgradeFeedback ? (
+        <section className="bg-amber-50/70 border border-amber-200 rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-amber-950">
+              <Sparkles className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                {fallbackCards.length > 0
+                  ? `共有 ${fallbackCards.length} 張單字卡目前為基礎備援解析`
+                  : '基礎單字卡 AI 解析狀態更新'}
+              </span>
+            </div>
+            <p className="text-xs text-amber-900 leading-relaxed">
+              {upgradeFeedback ||
+                '這些單字卡先以開源辭典收錄基本詞義與例句，您可隨時一鍵批次升級為完整中文考點、字根記憶法與學測搭配詞。'}
+            </p>
+          </div>
+          {fallbackCards.length > 0 && onUpgradeFallbackCards ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFilter('fallback')}
+                className="px-3 py-2 text-xs font-medium text-amber-900 bg-white border border-amber-300 hover:bg-amber-100/60 rounded-lg transition-colors whitespace-nowrap"
+              >
+                篩選檢視
+              </button>
+              <button
+                type="button"
+                disabled={isUpgradingFallback}
+                onClick={() => void handleRunBatchUpgrade()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-55 rounded-lg transition-colors whitespace-nowrap"
+              >
+                {isUpgradingFallback ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>升級中...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>一鍵全部升級完整 AI 解析</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* Daily Study Goals, CEEC Level 3-6 Mastery Coverage & Stubborn Mistakes */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+          {/* Daily Goals */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Target className="w-4 h-4 text-sky-700" />
+                <h2 className="text-sm font-semibold text-slate-900">今日學習目標達成進度</h2>
+              </div>
+              {onUpdateStudyGoals ? (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingGoals((v) => !v)}
+                  className="text-xs font-medium text-sky-800 hover:underline"
+                >
+                  {isEditingGoals ? '完成設定' : '調整每日目標'}
+                </button>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+                <div className="flex items-baseline justify-between text-xs">
+                  <span className="font-medium text-slate-600">今日新學單字</span>
+                  <span className="font-mono-tabular font-semibold text-slate-900">
+                    {todayNewCount} / {studyGoals.dailyNewTarget} 字
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-sky-700 transition-transform duration-200 origin-left"
+                    style={{
+                      transform: `scaleX(${Math.min(
+                        1,
+                        todayNewCount / Math.max(1, studyGoals.dailyNewTarget)
+                      )})`,
+                    }}
+                  />
+                </div>
+                {isEditingGoals && onUpdateStudyGoals ? (
+                  <div className="flex items-center justify-between pt-1 text-xs text-slate-600">
+                    <span>目標新字數</span>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateStudyGoals({
+                            ...studyGoals,
+                            dailyNewTarget: Math.max(1, studyGoals.dailyNewTarget - 5),
+                          })
+                        }
+                        aria-label="減少每日新學目標"
+                        className="p-1 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="font-mono-tabular w-8 text-center font-semibold">
+                        {studyGoals.dailyNewTarget}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateStudyGoals({
+                            ...studyGoals,
+                            dailyNewTarget: Math.min(100, studyGoals.dailyNewTarget + 5),
+                          })
+                        }
+                        aria-label="增加每日新學目標"
+                        className="p-1 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
+                <div className="flex items-baseline justify-between text-xs">
+                  <span className="font-medium text-slate-600">今日完成複習</span>
+                  <span className="font-mono-tabular font-semibold text-slate-900">
+                    {todayReviewCount} / {studyGoals.dailyReviewTarget} 次
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-700 transition-transform duration-200 origin-left"
+                    style={{
+                      transform: `scaleX(${Math.min(
+                        1,
+                        todayReviewCount / Math.max(1, studyGoals.dailyReviewTarget)
+                      )})`,
+                    }}
+                  />
+                </div>
+                {isEditingGoals && onUpdateStudyGoals ? (
+                  <div className="flex items-center justify-between pt-1 text-xs text-slate-600">
+                    <span>目標複習數</span>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateStudyGoals({
+                            ...studyGoals,
+                            dailyReviewTarget: Math.max(5, studyGoals.dailyReviewTarget - 5),
+                          })
+                        }
+                        aria-label="減少每日複習目標"
+                        className="p-1 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="font-mono-tabular w-8 text-center font-semibold">
+                        {studyGoals.dailyReviewTarget}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateStudyGoals({
+                            ...studyGoals,
+                            dailyReviewTarget: Math.min(300, studyGoals.dailyReviewTarget + 5),
+                          })
+                        }
+                        aria-label="增加每日複習目標"
+                        className="p-1 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {/* CEEC Level 3-6 Coverage */}
+          <div className="space-y-3 pt-4 border-t border-slate-100">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                教育部 Level 3–6 熟記覆蓋率
+              </h2>
+              <span className="text-[11px] text-slate-500">
+                綠色為已熟記（21天+） · 藍色為已收錄進單字庫
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {ceecCoverage.map((row) => {
+                const savedRatio = Math.min(1, row.saved / row.total);
+                const masteredRatio = Math.min(1, row.mastered / row.total);
+                return (
+                  <div key={row.level} className="space-y-1">
+                    <div className="flex items-baseline justify-between text-xs">
+                      <span className="font-medium text-slate-700">{row.label}</span>
+                      <span className="font-mono-tabular text-slate-600">
+                        已熟記 <strong className="text-emerald-700">{row.mastered}</strong> · 已收錄{' '}
+                        <strong className="text-sky-800">{row.saved}</strong> / {row.total}
+                      </span>
+                    </div>
+                    <div className="relative w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 left-0 bg-sky-200 transition-all duration-300"
+                        style={{ width: `${Math.max(row.saved > 0 ? 1.5 : 0, savedRatio * 100)}%` }}
+                      />
+                      <div
+                        className="absolute inset-y-0 left-0 bg-emerald-600 transition-all duration-300"
+                        style={{
+                          width: `${Math.max(row.mastered > 0 ? 1.5 : 0, masteredRatio * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Stubborn Mistakes Panel */}
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-700" />
+                <h2 className="text-sm font-semibold text-slate-900">頑固錯字與易忘排行</h2>
+              </div>
+              <span className="font-mono-tabular text-xs text-slate-500">
+                共 {stubbornCards.length} 字
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-500 leading-relaxed">
+              記錄複習或測驗中曾答錯／遺忘的單字，優先針對這些字彙集中特訓可最快拉升分數。
+            </p>
+
+            {stubbornCards.length === 0 ? (
+              <div className="py-8 px-4 bg-slate-50 border border-slate-200 rounded-lg text-center text-xs text-slate-500">
+                目前沒有遺忘紀錄的頑固單字，繼續維持複習節奏！
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                {stubbornCards.slice(0, 5).map((card) => (
+                  <li key={card.id}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCardId(card.id)}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-display-serif text-sm font-bold text-slate-900 truncate">
+                          {card.entry.word}
+                        </div>
+                        <div className="text-xs text-slate-500 truncate">
+                          {card.entry.definitions[0]?.meaningZh}
+                        </div>
+                      </div>
+                      <span className="font-mono-tabular text-xs font-semibold text-amber-800 shrink-0">
+                        錯 {card.lapses} 次
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {onStartReviewCategory && stubbornCards.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => onStartReviewCategory('__stubborn__')}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg transition-colors"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>開啟頑固錯字集中特訓 ({stubbornCards.length})</span>
+            </button>
+          ) : null}
         </div>
       </section>
 
@@ -576,6 +950,9 @@ export function WordbookWorkspace({
                 [
                   { id: 'all', label: '全部狀態' },
                   { id: 'due', label: '待複習' },
+                  ...(fallbackCards.length > 0 || filter === 'fallback'
+                    ? [{ id: 'fallback' as const, label: `待 AI 升級 (${fallbackCards.length})` }]
+                    : []),
                   { id: 'new', label: '新單字' },
                   { id: 'learning', label: '加強記憶' },
                   { id: 'review', label: '複習中' },
@@ -789,6 +1166,9 @@ export function WordbookWorkspace({
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           {getStatusLabelZh(card.status)} · 間隔{' '}
                           <span className="font-mono-tabular">{card.intervalDays}</span> 天
+                          {card.entry.isFallback ? (
+                            <span className="text-amber-700 font-medium"> · 基礎版</span>
+                          ) : null}
                         </div>
                       </div>
                     </button>

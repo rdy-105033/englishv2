@@ -4,8 +4,18 @@ import type { LookupSourceType } from './components/DictionaryEntryView';
 import { LookupWorkspace } from './components/LookupWorkspace';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { STARTER_VOCABULARY } from './data/starterVocabulary';
-import type { DictionaryEntry, ReviewRating, SrsCard, StudyStats } from './types/vocabulary';
+import type {
+  DictionaryEntry,
+  ReviewRating,
+  SrsCard,
+  StudyGoals,
+  StudyStats,
+} from './types/vocabulary';
 import { loadAllFromIndexedCache, saveEntriesToIndexedCache } from './utils/indexedCache';
+import {
+  findPreloadedCeecEntriesBatch,
+  findPreloadedCeecEntry,
+} from './utils/preloadedVocabCache';
 import {
   applySm2Review,
   createSrsCardFromEntry,
@@ -16,10 +26,12 @@ import {
   hasAuthSessionHint,
   loadDeck,
   loadLookupCache,
+  loadStudyGoals,
   loadStudyStats,
   markDeckUserModified,
   saveDeck,
   saveLookupCache,
+  saveStudyGoals,
   saveStudyStats,
 } from './utils/storage';
 import { normalizeTagName, normalizeTags, removeCardTag, renameCardTag } from './utils/tags';
@@ -92,6 +104,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
   const [deck, setDeck] = useState<SrsCard[]>(() => loadDeck());
   const [stats, setStats] = useState<StudyStats>(() => loadStudyStats());
+  const [studyGoals, setStudyGoals] = useState<StudyGoals>(() => loadStudyGoals());
   const [lookupCache, setLookupCache] = useState<Record<string, DictionaryEntry>>(() =>
     loadLookupCache()
   );
@@ -126,6 +139,8 @@ export default function App() {
   cloudUserIdRef.current = cloudUser?.uid ?? null;
 
   const dueCount = deck.filter((c) => isCardDue(c)).length;
+  const startOfTodayMs = new Date().setHours(0, 0, 0, 0);
+  const todayNewCount = deck.filter((c) => c.createdAt >= startOfTodayMs).length;
 
   const ensureAuthListener = useCallback(async () => {
     if (authUnsubscribeRef.current) return;
@@ -544,6 +559,17 @@ export default function App() {
     setIsLookingUp(true);
 
     try {
+      // Layer 2.5: Pre-generated Static CEEC Level Packs (0ms after level fetch)
+      if (!forceRefresh) {
+        const preloadedHit = await findPreloadedCeecEntry(trimmed);
+        if (requestId !== activeRequestIdRef.current) return;
+        if (preloadedHit) {
+          commitCachedEntry(preloadedHit, trimmed, 'preloaded');
+          setIsLookingUp(false);
+          return;
+        }
+      }
+
       const sharedMod = await loadSharedCache();
 
       // Layer 3: Site-Wide Shared Firestore Cache
@@ -880,11 +906,30 @@ export default function App() {
       }
     }
 
-    // 2. Check Firestore site-wide shared cache for remaining words
-    let pendingAiWords: string[] = [];
+    // 2. Check Pre-generated Static CEEC Level Packs & Firestore shared cache
+    let pendingAfterPreload = pendingSharedLookup;
     if (pendingSharedLookup.length > 0) {
-      const sharedHits = await sharedMod.getSharedDictionaryEntriesBatch(pendingSharedLookup);
+      const preloadedHits = await findPreloadedCeecEntriesBatch(pendingSharedLookup);
+      const stillPending: string[] = [];
       for (const word of pendingSharedLookup) {
+        const hit = preloadedHits[word.toLowerCase()];
+        if (hit) {
+          newEntries.push(hit);
+          nextCache[word.toLowerCase()] = hit;
+          nextCache[hit.word.trim().toLowerCase()] = hit;
+          idbItems.push({ key: word.toLowerCase(), entry: hit });
+          idbItems.push({ key: hit.word.trim().toLowerCase(), entry: hit });
+        } else {
+          stillPending.push(word);
+        }
+      }
+      pendingAfterPreload = stillPending;
+    }
+
+    let pendingAiWords: string[] = [];
+    if (pendingAfterPreload.length > 0) {
+      const sharedHits = await sharedMod.getSharedDictionaryEntriesBatch(pendingAfterPreload);
+      for (const word of pendingAfterPreload) {
         const hit = sharedHits[word.toLowerCase()];
         if (hit) {
           newEntries.push(hit);
@@ -975,6 +1020,151 @@ export default function App() {
     }
 
     return { addedCount: newEntries.length, failedWords };
+  }
+
+  function handleUpdateStudyGoals(nextGoals: StudyGoals) {
+    setStudyGoals(nextGoals);
+    saveStudyGoals(nextGoals);
+  }
+
+  async function handleUpgradeFallbackCards(
+    cardIds: string[]
+  ): Promise<{ upgradedCount: number; stillFallbackCount: number }> {
+    const idSet = new Set(cardIds.map((id) => id.toLowerCase()));
+    const targetCards = deckRef.current.filter(
+      (c) => idSet.has(c.id.toLowerCase()) && c.entry.isFallback
+    );
+    if (targetCards.length === 0) {
+      return { upgradedCount: 0, stillFallbackCount: 0 };
+    }
+
+    const upgradedMap = new Map<string, DictionaryEntry>();
+    const [offlineMod, sharedMod] = await Promise.all([
+      loadOfflineDictionary(),
+      loadSharedCache(),
+    ]);
+
+    const pendingPreloadWords: string[] = [];
+    for (const card of targetCards) {
+      const off = offlineMod.findOfflineDictionaryEntry(card.entry.word);
+      if (off && !off.isFallback) {
+        upgradedMap.set(card.id.toLowerCase(), off);
+      } else {
+        pendingPreloadWords.push(card.entry.word);
+      }
+    }
+
+    const pendingSharedWords: string[] = [];
+    if (pendingPreloadWords.length > 0) {
+      const preloadedHits = await findPreloadedCeecEntriesBatch(pendingPreloadWords);
+      for (const word of pendingPreloadWords) {
+        const hit = preloadedHits[word.toLowerCase()];
+        if (hit && !hit.isFallback) {
+          upgradedMap.set(word.toLowerCase(), hit);
+        } else {
+          pendingSharedWords.push(word);
+        }
+      }
+    }
+
+    const pendingAiWords: string[] = [];
+    if (pendingSharedWords.length > 0) {
+      const sharedHits = await sharedMod.getSharedDictionaryEntriesBatch(pendingSharedWords);
+      for (const word of pendingSharedWords) {
+        const hit = sharedHits[word.toLowerCase()];
+        if (hit && !hit.isFallback) {
+          upgradedMap.set(word.toLowerCase(), hit);
+        } else {
+          pendingAiWords.push(word);
+        }
+      }
+    }
+
+    const newlyGeneratedEntries: DictionaryEntry[] = [];
+    for (let i = 0; i < pendingAiWords.length; i += 8) {
+      const chunk = pendingAiWords.slice(i, i + 8);
+      try {
+        const response = await fetch('/api/lookup-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ words: chunk }),
+        });
+        const payload = (await response.json()) as {
+          entries?: DictionaryEntry[];
+        };
+        if (response.ok && Array.isArray(payload.entries)) {
+          for (const entry of payload.entries) {
+            if (entry && !entry.isFallback) {
+              upgradedMap.set(entry.word.trim().toLowerCase(), entry);
+              newlyGeneratedEntries.push(entry);
+            }
+          }
+        }
+      } catch {
+        // Keep existing fallback cards untouched
+      }
+    }
+
+    let upgradedCount = 0;
+    if (upgradedMap.size > 0) {
+      const nextCache: Record<string, DictionaryEntry> = {};
+      const idbItems: Array<{ key: string; entry: DictionaryEntry }> = [];
+      const cloudUpdates: Array<{ cardId: string; entry: DictionaryEntry }> = [];
+
+      const nextDeck = deckRef.current.map((card) => {
+        const upgraded =
+          upgradedMap.get(card.id.toLowerCase()) ??
+          upgradedMap.get(card.entry.word.trim().toLowerCase());
+        if (upgraded && !upgraded.isFallback) {
+          upgradedCount++;
+          const key = upgraded.word.trim().toLowerCase();
+          nextCache[key] = upgraded;
+          idbItems.push({ key, entry: upgraded });
+          cloudUpdates.push({ cardId: card.id, entry: upgraded });
+          return { ...card, entry: upgraded };
+        }
+        return card;
+      });
+
+      if (upgradedCount > 0) {
+        markDeckUserModified();
+        deckRef.current = nextDeck;
+        setDeck(nextDeck);
+        saveDeck(nextDeck);
+
+        setLookupCache((prev) => {
+          const merged = { ...prev, ...nextCache };
+          saveLookupCache(merged);
+          return merged;
+        });
+
+        if (idbItems.length > 0) {
+          void saveEntriesToIndexedCache(idbItems);
+        }
+
+        for (const fresh of newlyGeneratedEntries) {
+          void sharedMod.saveSharedDictionaryEntry(fresh);
+        }
+
+        const uid = cloudUserIdRef.current;
+        if (uid) {
+          void loadUserCloudSync().then((m) =>
+            Promise.all(
+              cloudUpdates
+                .filter((u) => knownCloudIdsRef.current.has(u.cardId.toLowerCase()))
+                .map((u) => m.cloudUpdateCardEntry(uid, u.cardId, u.entry))
+            ).catch((err) => {
+              setSyncError(formatCloudSyncError(err));
+            })
+          );
+        }
+      }
+    }
+
+    return {
+      upgradedCount,
+      stillFallbackCount: Math.max(0, targetCards.length - upgradedCount),
+    };
   }
 
   function handleApplyQuizPenalty(wrongWords: string[]) {
@@ -1176,6 +1366,11 @@ export default function App() {
             ) : (
               <WordbookWorkspace
                 deck={deck}
+                todayNewCount={todayNewCount}
+                todayReviewCount={stats.todayReviewCount}
+                studyGoals={studyGoals}
+                onUpdateStudyGoals={handleUpdateStudyGoals}
+                onUpgradeFallbackCards={handleUpgradeFallbackCards}
                 cloudUser={cloudUser}
                 syncState={syncState}
                 syncError={syncError}

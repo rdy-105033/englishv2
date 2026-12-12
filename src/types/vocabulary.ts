@@ -118,3 +118,33 @@ export interface VocabPack {
   entries: DictionaryEntry[];
 }
 
+export interface StudyGoals {
+  dailyNewTarget: number;
+  dailyReviewTarget: number;
+}
+
+export interface WritingPromptData {
+  exerciseType: 'translation' | 'sentence';
+  topicTag: string;
+  chinesePrompt: string;
+  targetWords: string[];
+  grammarHintZh: string;
+  referenceAnswers: string[];
+}
+
+export interface WritingCorrectionItem {
+  original: string;
+  revised: string;
+  reasonZh: string;
+}
+
+export interface WritingGradeResult {
+  overallBandZh: string;
+  grammarScore: number; // 0-5
+  usageScore: number; // 0-5
+  usedTargetWords: Array<{ word: string; usedCorrectly: boolean; noteZh: string }>;
+  corrections: WritingCorrectionItem[];
+  feedbackZh: string;
+  upgradedSentenceEn: string;
+  upgradedNoteZh: string;
+}

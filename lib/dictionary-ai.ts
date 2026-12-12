@@ -911,6 +911,93 @@ export async function batchLookupWordsWithAI(rawWords: string[]): Promise<{
   return { entries, failedWords };
 }
 
+/**
+ * Generates validated AI dictionary entries strictly from Gemini (no open-source fallback)
+ * for off-peak static CEEC word-bank pre-generation scripts.
+ */
+export async function generateStrictBatchEntriesWithAI(
+  rawWords: string[]
+): Promise<Array<{ originalWord: string; entry: DictionaryEntry }>> {
+  const chunk = rawWords
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0 && w.length <= 80)
+    .slice(0, 8);
+
+  if (chunk.length === 0) return [];
+
+  const ai = getGeminiClient();
+  const wordHints = chunk
+    .map((w, idx) => {
+      const official = findCeecEntry(w);
+      return official
+        ? `${idx + 1}. ${w}（${formatCeecLevelLabel(official.level)}，官方詞性：${official.pos}）`
+        : `${idx + 1}. ${w}`;
+    })
+    .join('\n');
+
+  const prompt = `請一次為以下 ${chunk.length} 個單字各產出一筆精簡高效率的高中英漢字典條目（依順序回傳 JSON 陣列，共 ${chunk.length} 筆，word 欄位請盡量保持對應原形字）：\n${wordHints}`;
+
+  const parsedList = await runWithGeminiModelFallback(
+    MODEL_CANDIDATES_FAST_FIRST,
+    async (candidate) => {
+      const response = await ai.models.generateContent({
+        model: candidate.model,
+        contents: prompt,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: batchDictionarySchema,
+          thinkingConfig: {
+            thinkingLevel: candidate.thinkingLevel,
+          },
+        },
+      });
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        throw new Error('AI 未回傳批次查詢結果。');
+      }
+      const list = JSON.parse(rawText) as DictionaryEntry[];
+      if (!Array.isArray(list) || list.length === 0) {
+        throw new Error('批次查詢回傳格式不正確。');
+      }
+      return list;
+    }
+  );
+
+  const results: Array<{ originalWord: string; entry: DictionaryEntry }> = [];
+  const usedIndices = new Set<number>();
+
+  parsedList.forEach((rawEntry, idx) => {
+    if (
+      !rawEntry?.word ||
+      !rawEntry.coreSummaryZh ||
+      !Array.isArray(rawEntry.definitions) ||
+      rawEntry.definitions.length === 0 ||
+      !rawEntry.memoryHook
+    ) {
+      return;
+    }
+
+    const normalizedGenerated = rawEntry.word.trim().toLowerCase();
+    let matchedIdx = chunk.findIndex(
+      (w, cIdx) => !usedIndices.has(cIdx) && w.trim().toLowerCase() === normalizedGenerated
+    );
+    if (matchedIdx === -1 && idx < chunk.length && !usedIndices.has(idx)) {
+      matchedIdx = idx;
+    }
+    if (matchedIdx !== -1) {
+      usedIndices.add(matchedIdx);
+    }
+
+    const originalWord = matchedIdx !== -1 ? chunk[matchedIdx] : rawEntry.word;
+    const finalized = finalizeDictionaryEntry(rawEntry, originalWord);
+    results.push({ originalWord, entry: finalized });
+  });
+
+  return results;
+}
+
 export function mapGeminiError(lastError: unknown): Error & { statusCode?: number } {
   const { status, apiStatus, message, rawMessage } = extractGeminiErrorDetails(lastError);
   const combined = `${message} ${rawMessage}`;

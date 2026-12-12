@@ -8,7 +8,12 @@ import {
   lookupWordWithAI,
   streamLookupWordWithAI,
 } from './lib/dictionary-ai.ts';
-import { generateClozeQuiz, scanImageVocabulary } from './lib/study-ai.ts';
+import {
+  generateClozeQuiz,
+  generateWritingExercise,
+  gradeWritingResponse,
+  scanImageVocabulary,
+} from './lib/study-ai.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -139,6 +144,41 @@ app.post('/api/quiz/cloze', async (req, res) => {
     const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     res.status(statusCode).json({
       error: err.message || '生成文意選填測驗時發生伺服器錯誤，請稍後再試。',
+    });
+  }
+});
+
+app.post('/api/quiz/writing-prompt', async (req, res) => {
+  try {
+    const targetWords = Array.isArray(req.body?.targetWords) ? req.body.targetWords : [];
+    const exerciseType = req.body?.exerciseType === 'sentence' ? 'sentence' : 'translation';
+    const promptData = await generateWritingExercise({ targetWords, exerciseType });
+    res.json({ promptData });
+  } catch (error) {
+    const err = error as Error & { statusCode?: number };
+    const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    res.status(statusCode).json({
+      error: err.message || '生成翻譯寫作題目時發生伺服器錯誤，請稍後再試。',
+    });
+  }
+});
+
+app.post('/api/quiz/writing-grade', async (req, res) => {
+  try {
+    const chinesePrompt =
+      typeof req.body?.chinesePrompt === 'string' ? req.body.chinesePrompt : '';
+    const targetWords = Array.isArray(req.body?.targetWords)
+      ? req.body.targetWords.filter((w: unknown): w is string => typeof w === 'string')
+      : [];
+    const userAnswer = typeof req.body?.userAnswer === 'string' ? req.body.userAnswer : '';
+
+    const result = await gradeWritingResponse({ chinesePrompt, targetWords, userAnswer });
+    res.json({ result });
+  } catch (error) {
+    const err = error as Error & { statusCode?: number };
+    const statusCode = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    res.status(statusCode).json({
+      error: err.message || '批改英文句子時發生伺服器錯誤，請稍後再試。',
     });
   }
 });

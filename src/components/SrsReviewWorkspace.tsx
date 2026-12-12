@@ -14,7 +14,7 @@ import { getStatusLabelZh, isCardDue, previewRatingIntervals } from '../utils/sr
 import { extractDeckTagSummaries, isCardUntagged, normalizeTags } from '../utils/tags';
 import { CardTagEditor } from './CardTagEditor';
 
-export type ReviewCategoryScope = 'all' | '__untagged__' | string;
+export type ReviewCategoryScope = 'all' | '__untagged__' | '__stubborn__' | string;
 
 interface SrsReviewWorkspaceProps {
   deck: SrsCard[];
@@ -38,6 +38,7 @@ function maskWordInSentence(sentence: string, word: string): string {
 function getCategoryDisplayName(scope: ReviewCategoryScope): string {
   if (scope === 'all') return '全部單字';
   if (scope === '__untagged__') return '未分類單字';
+  if (scope === '__stubborn__') return '頑固錯字特訓';
   return scope;
 }
 
@@ -106,15 +107,29 @@ export function SrsReviewWorkspace({
   );
   const totalDueAll = useMemo(() => deck.filter((c) => isCardDue(c, now)).length, [deck, now]);
 
+  const stubbornCards = useMemo(() => {
+    const frequent = deck.filter((c) => c.lapses >= 2);
+    const list = frequent.length > 0 ? frequent : deck.filter((c) => c.lapses >= 1);
+    return [...list].sort(
+      (a, b) => b.lapses - a.lapses || a.easeFactor - b.easeFactor || a.dueAt - b.dueAt
+    );
+  }, [deck]);
+
   const scopeCards = useMemo(() => {
+    if (selectedCategory === '__stubborn__') {
+      return stubbornCards;
+    }
     return deck.filter((c) => {
       if (selectedCategory === 'all') return true;
       if (selectedCategory === '__untagged__') return isCardUntagged(c);
       return normalizeTags(c.tags).includes(selectedCategory);
     });
-  }, [deck, selectedCategory]);
+  }, [deck, selectedCategory, stubbornCards]);
 
   const dueQueue = useMemo(() => {
+    if (selectedCategory === '__stubborn__') {
+      return scopeCards.filter((c) => !earlyReviewedIds.includes(c.id));
+    }
     const due = scopeCards
       .filter((c) => isCardDue(c, now))
       .sort((a, b) => a.dueAt - b.dueAt);
@@ -124,7 +139,7 @@ export function SrsReviewWorkspace({
     return scopeCards
       .filter((c) => !earlyReviewedIds.includes(c.id))
       .sort((a, b) => a.dueAt - b.dueAt);
-  }, [scopeCards, now, practiceAllEarly, earlyReviewedIds]);
+  }, [selectedCategory, scopeCards, now, practiceAllEarly, earlyReviewedIds]);
 
   const currentCard = dueQueue[0] ?? null;
 
@@ -140,7 +155,7 @@ export function SrsReviewWorkspace({
   const handleRate = useCallback(
     (rating: ReviewRating) => {
       if (!currentCard) return;
-      if (practiceAllEarly) {
+      if (practiceAllEarly || selectedCategory === '__stubborn__') {
         setEarlyReviewedIds((prev) => [...prev, currentCard.id]);
       }
       onRateCard(currentCard.id, rating);
@@ -151,7 +166,7 @@ export function SrsReviewWorkspace({
       setClozeInput('');
       setClozeChecked('idle');
     },
-    [currentCard, onRateCard, practiceAllEarly]
+    [currentCard, onRateCard, practiceAllEarly, selectedCategory]
   );
 
   // Keyboard shortcuts for fast review flow
@@ -291,6 +306,21 @@ export function SrsReviewWorkspace({
           >
             全部單字 <span className="font-mono-tabular opacity-90">({totalDueAll}/{deck.length})</span>
           </button>
+
+          {stubbornCards.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => handleSwitchCategory('__stubborn__')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                selectedCategory === '__stubborn__'
+                  ? 'bg-amber-700 text-white shadow-xs'
+                  : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              頑固錯字特訓{' '}
+              <span className="font-mono-tabular opacity-90">({stubbornCards.length})</span>
+            </button>
+          ) : null}
 
           {untaggedCards.length > 0 ? (
             <button

@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowRight, Camera, Search, Sparkles } from 'lucide-react';
+import { AlertCircle, ArrowRight, Camera, FileText, Search, Sparkles } from 'lucide-react';
 import {
   lazy,
   Suspense,
@@ -17,6 +17,9 @@ import { DictionaryEntryView, type LookupSourceType } from './DictionaryEntryVie
 
 const PhotoVocabScanner = lazy(() =>
   import('./PhotoVocabScanner').then((m) => ({ default: m.PhotoVocabScanner }))
+);
+const TextVocabExtractor = lazy(() =>
+  import('./TextVocabExtractor').then((m) => ({ default: m.TextVocabExtractor }))
 );
 
 let ceecModulePromise: Promise<typeof import('../utils/ceecIndex')> | null = null;
@@ -80,7 +83,7 @@ export function LookupWorkspace({
   onStartReview,
 }: LookupWorkspaceProps) {
   const [searchInput, setSearchInput] = useState('');
-  const [lookupTab, setLookupTab] = useState<'text' | 'photo'>('text');
+  const [lookupTab, setLookupTab] = useState<'text' | 'photo' | 'extract'>('text');
   const [isSuggestOpen, setIsSuggestOpen] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const [ceecApi, setCeecApi] = useState<typeof import('../utils/ceecIndex') | null>(null);
@@ -198,7 +201,19 @@ export function LookupWorkspace({
               }`}
             >
               <Camera className="w-3.5 h-3.5" />
-              <span>拍照偵測單字</span>
+              <span>拍照抓字</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLookupTab('extract')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                lookupTab === 'extract'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>貼文抓生字</span>
             </button>
           </div>
         </div>
@@ -303,7 +318,7 @@ export function LookupWorkspace({
               ))}
             </div>
           </>
-        ) : (
+        ) : lookupTab === 'photo' ? (
           <Suspense
             fallback={
               <div className="mt-4 py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50">
@@ -312,6 +327,23 @@ export function LookupWorkspace({
             }
           >
             <PhotoVocabScanner
+              deck={deck}
+              onInspectWord={(word) => {
+                setSearchInput(word);
+                onLookupWord(word);
+              }}
+              onBatchAddWords={onBatchAddWords}
+            />
+          </Suspense>
+        ) : (
+          <Suspense
+            fallback={
+              <div className="mt-4 py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg bg-slate-50">
+                正在載入文章生字擷取模組...
+              </div>
+            }
+          >
+            <TextVocabExtractor
               deck={deck}
               onInspectWord={(word) => {
                 setSearchInput(word);

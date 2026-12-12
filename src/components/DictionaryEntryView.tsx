@@ -5,7 +5,7 @@ import { formatDueRelative, getStatusLabelZh } from '../utils/srs';
 import { normalizeTags } from '../utils/tags';
 import { CardTagEditor } from './CardTagEditor';
 
-export type LookupSourceType = 'offline' | 'local' | 'shared' | 'ai' | 'fallback';
+export type LookupSourceType = 'offline' | 'preloaded' | 'local' | 'shared' | 'ai' | 'fallback';
 
 interface DictionaryEntryViewProps {
   entry: Partial<DictionaryEntry> & { word: string };
@@ -40,6 +40,8 @@ function getSourceLabelText(source?: LookupSourceType | null, isStreaming?: bool
   switch (source) {
     case 'offline':
       return '離線常用字庫 · 0ms';
+    case 'preloaded':
+      return '預生成離線字庫 · 0ms';
     case 'local':
       return '本機快取 · 0ms';
     case 'shared':
