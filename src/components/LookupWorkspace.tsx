@@ -173,9 +173,6 @@ export function LookupWorkspace({
             <h1 className="font-display-serif text-xl md:text-2xl font-bold text-slate-900 tracking-tight">
               AI 英漢字典與生字辨識
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              對應教育部 3–6 級參考詞彙表，即時解析例句並加入間隔複習
-            </p>
           </div>
 
           <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start sm:self-auto shrink-0">

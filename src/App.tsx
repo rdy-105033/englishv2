@@ -1409,9 +1409,8 @@ export default function App() {
 
       {/* Quiet Editorial Footer */}
       <footer className="border-t border-slate-200 bg-white py-6">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-          <span>詞境 LexiAtlas · 高中英文學習與 SM-2 間隔重複記憶系統</span>
-          <span>學測核心詞彙 · 離線字庫秒查 · 全站共用快取</span>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex items-center justify-center sm:justify-start text-xs text-slate-500">
+          <span>詞境 LexiAtlas</span>
         </div>
       </footer>
     </div>
