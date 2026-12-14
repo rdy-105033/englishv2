@@ -81,11 +81,13 @@ interface WordbookWorkspaceProps {
   onStartReviewCategory?: (category: ReviewCategoryScope) => void;
   onImportDeck: (cards: SrsCard[]) => void;
   onRestoreStarterPack: () => void;
+  viewMode?: WordbookView;
+  onChangeViewMode?: (view: WordbookView) => void;
 }
 
 type FilterOption = 'all' | 'due' | 'fallback' | CardStatus;
 type TagFilterOption = 'all' | '__untagged__' | string;
-type WordbookView = 'my-deck' | 'ceec-bank';
+export type WordbookView = 'my-deck' | 'ceec-bank';
 
 export function WordbookWorkspace({
   deck,
@@ -115,8 +117,12 @@ export function WordbookWorkspace({
   onStartReviewCategory,
   onImportDeck,
   onRestoreStarterPack,
+  viewMode: controlledViewMode,
+  onChangeViewMode,
 }: WordbookWorkspaceProps) {
-  const [viewMode, setViewMode] = useState<WordbookView>('my-deck');
+  const [internalViewMode, setInternalViewMode] = useState<WordbookView>('my-deck');
+  const viewMode = controlledViewMode ?? internalViewMode;
+  const setViewMode = onChangeViewMode ?? setInternalViewMode;
   const [filter, setFilter] = useState<FilterOption>('all');
   const [tagFilter, setTagFilter] = useState<TagFilterOption>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -144,11 +150,15 @@ export function WordbookWorkspace({
 
   useEffect(() => {
     if (initialOpenTagManager) {
-      setViewMode('my-deck');
+      if (onChangeViewMode) {
+        onChangeViewMode('my-deck');
+      } else {
+        setInternalViewMode('my-deck');
+      }
       setIsTagManagerOpen(true);
       onConsumeOpenTagManager?.();
     }
-  }, [initialOpenTagManager, onConsumeOpenTagManager]);
+  }, [initialOpenTagManager, onChangeViewMode, onConsumeOpenTagManager]);
 
   const now = Date.now();
   const dueCount = deck.filter((c) => isCardDue(c, now)).length;

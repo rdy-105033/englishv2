@@ -55,6 +55,8 @@ interface LookupWorkspaceProps {
     initialTags?: string[]
   ) => Promise<{ addedCount: number; failedWords: string[] }>;
   onStartReview: () => void;
+  lookupTab?: 'text' | 'photo' | 'extract';
+  onChangeLookupTab?: (tab: 'text' | 'photo' | 'extract') => void;
 }
 
 const QUICK_SAMPLE_QUERIES = [
@@ -81,9 +83,13 @@ export function LookupWorkspace({
   onUpdateCardTags,
   onBatchAddWords,
   onStartReview,
+  lookupTab: controlledLookupTab,
+  onChangeLookupTab,
 }: LookupWorkspaceProps) {
   const [searchInput, setSearchInput] = useState('');
-  const [lookupTab, setLookupTab] = useState<'text' | 'photo' | 'extract'>('text');
+  const [internalLookupTab, setInternalLookupTab] = useState<'text' | 'photo' | 'extract'>('text');
+  const lookupTab = controlledLookupTab ?? internalLookupTab;
+  const setLookupTab = onChangeLookupTab ?? setInternalLookupTab;
   const [isSuggestOpen, setIsSuggestOpen] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const [ceecApi, setCeecApi] = useState<typeof import('../utils/ceecIndex') | null>(null);

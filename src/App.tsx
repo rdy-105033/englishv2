@@ -1,8 +1,12 @@
+import { ArrowLeft } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { QuizSubMode } from './components/ClozeQuizWorkspace';
 import { CloudSyncControl, type CloudSyncState } from './components/CloudSyncControl';
 import type { LookupSourceType } from './components/DictionaryEntryView';
 import { LookupWorkspace } from './components/LookupWorkspace';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
+import type { ReviewCategoryScope } from './components/SrsReviewWorkspace';
+import type { WordbookView } from './components/WordbookWorkspace';
 import { STARTER_VOCABULARY } from './data/starterVocabulary';
 import type {
   DictionaryEntry,
@@ -36,7 +40,6 @@ import {
 } from './utils/storage';
 import { normalizeTagName, normalizeTags, removeCardTag, renameCardTag } from './utils/tags';
 import type { CloudUserInfo } from './utils/userCloudSync';
-import type { ReviewCategoryScope } from './components/SrsReviewWorkspace';
 
 const SrsReviewWorkspace = lazy(() =>
   import('./components/SrsReviewWorkspace').then((m) => ({ default: m.SrsReviewWorkspace }))
@@ -99,6 +102,51 @@ function TabLoadingFallback() {
 }
 
 type ActiveTab = 'lookup' | 'review' | 'quiz' | 'wordbook';
+type LookupSubTab = 'text' | 'photo' | 'extract';
+
+interface NavSnapshot {
+  tab: ActiveTab;
+  entry: DictionaryEntry;
+  lookupSource: LookupSourceType | null;
+  lookupTab: LookupSubTab;
+  reviewCategory: ReviewCategoryScope;
+  quizSubMode: QuizSubMode;
+  wordbookView: WordbookView;
+}
+
+function areSnapshotsEquivalent(a: NavSnapshot, b: NavSnapshot): boolean {
+  if (a.tab !== b.tab) return false;
+  if (a.tab === 'lookup') {
+    if (a.lookupTab !== b.lookupTab) return false;
+    if (a.lookupTab === 'text') {
+      return a.entry.word.trim().toLowerCase() === b.entry.word.trim().toLowerCase();
+    }
+    return true;
+  }
+  if (a.tab === 'review') return a.reviewCategory === b.reviewCategory;
+  if (a.tab === 'quiz') return a.quizSubMode === b.quizSubMode;
+  return a.wordbookView === b.wordbookView;
+}
+
+function formatSnapshotLabel(snap: NavSnapshot): string {
+  switch (snap.tab) {
+    case 'lookup':
+      if (snap.lookupTab === 'photo') return '拍照抓字';
+      if (snap.lookupTab === 'extract') return '貼文抓生字';
+      return `AI 查單字 · ${snap.entry.word}`;
+    case 'review':
+      if (snap.reviewCategory === '__stubborn__') return '間隔複習 · 頑固錯字特訓';
+      if (snap.reviewCategory === '__untagged__') return '間隔複習 · 未分類';
+      if (snap.reviewCategory !== 'all') return `間隔複習 · ${snap.reviewCategory}`;
+      return '間隔複習';
+    case 'quiz':
+      if (snap.quizSubMode === 'mcq') return '學測詞彙四選一';
+      if (snap.quizSubMode === 'writing') return '中譯英／寫作批改';
+      return '文意選填測驗';
+    case 'wordbook':
+      return snap.wordbookView === 'ceec-bank' ? '教育部 3–6 級字庫' : '單字庫';
+  }
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('lookup');
@@ -111,11 +159,15 @@ export default function App() {
   const [currentEntry, setCurrentEntry] = useState<DictionaryEntry>(STARTER_VOCABULARY[0]);
   const [streamingEntry, setStreamingEntry] = useState<Partial<DictionaryEntry> | null>(null);
   const [lookupSource, setLookupSource] = useState<LookupSourceType | null>('offline');
+  const [lookupTab, setLookupTab] = useState<LookupSubTab>('text');
   const [recentWords, setRecentWords] = useState<string[]>([]);
   const [isLookingUp, setIsLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [reviewCategory, setReviewCategory] = useState<ReviewCategoryScope>('all');
+  const [quizSubMode, setQuizSubMode] = useState<QuizSubMode>('cloze');
+  const [wordbookView, setWordbookView] = useState<WordbookView>('my-deck');
   const [openWordbookTagManager, setOpenWordbookTagManager] = useState(false);
+  const [navHistory, setNavHistory] = useState<NavSnapshot[]>([]);
 
   const [cloudUser, setCloudUser] = useState<CloudUserInfo | null>(null);
   const [syncState, setSyncState] = useState<CloudSyncState>('idle');
@@ -137,6 +189,106 @@ export default function App() {
   const cloudUnsubscribeRef = useRef<(() => void) | null>(null);
   const cloudUserIdRef = useRef<string | null>(null);
   cloudUserIdRef.current = cloudUser?.uid ?? null;
+
+  const currentSnapshotRef = useRef<NavSnapshot>({
+    tab: activeTab,
+    entry: currentEntry,
+    lookupSource,
+    lookupTab,
+    reviewCategory,
+    quizSubMode,
+    wordbookView,
+  });
+  currentSnapshotRef.current = {
+    tab: activeTab,
+    entry: currentEntry,
+    lookupSource,
+    lookupTab,
+    reviewCategory,
+    quizSubMode,
+    wordbookView,
+  };
+  const navHistoryRef = useRef<NavSnapshot[]>(navHistory);
+  navHistoryRef.current = navHistory;
+
+  const pushNavHistory = useCallback((nextOverride: Partial<NavSnapshot>) => {
+    const curr = currentSnapshotRef.current;
+    const next: NavSnapshot = { ...curr, ...nextOverride };
+    if (areSnapshotsEquivalent(curr, next)) return;
+    const updated = [...navHistoryRef.current.slice(-29), curr];
+    navHistoryRef.current = updated;
+    setNavHistory(updated);
+    try {
+      window.history.pushState({ lexiatlasHistory: true }, '');
+    } catch {
+      // Ignore restricted iframe history API failures
+    }
+  }, []);
+
+  const restoreNavSnapshot = useCallback((target: NavSnapshot) => {
+    abortControllerRef.current?.abort();
+    activeRequestIdRef.current++;
+    setIsLookingUp(false);
+    setStreamingEntry(null);
+    setLookupError(null);
+    setActiveTab(target.tab);
+    setCurrentEntry(target.entry);
+    setLookupSource(target.lookupSource);
+    setLookupTab(target.lookupTab);
+    setReviewCategory(target.reviewCategory);
+    setQuizSubMode(target.quizSubMode);
+    setWordbookView(target.wordbookView);
+  }, []);
+
+  const handleGoBack = useCallback(() => {
+    const stack = navHistoryRef.current;
+    if (stack.length === 0) return;
+    const previous = stack[stack.length - 1];
+    const remaining = stack.slice(0, -1);
+    navHistoryRef.current = remaining;
+    setNavHistory(remaining);
+    restoreNavSnapshot(previous);
+  }, [restoreNavSnapshot]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const stack = navHistoryRef.current;
+      if (stack.length === 0) return;
+      const previous = stack[stack.length - 1];
+      const remaining = stack.slice(0, -1);
+      navHistoryRef.current = remaining;
+      setNavHistory(remaining);
+      restoreNavSnapshot(previous);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [restoreNavSnapshot]);
+
+  function navigateToTab(
+    nextTab: ActiveTab,
+    options?: {
+      reviewCategory?: ReviewCategoryScope;
+      wordbookView?: WordbookView;
+      lookupTab?: LookupSubTab;
+    }
+  ) {
+    pushNavHistory({
+      tab: nextTab,
+      ...(options?.reviewCategory !== undefined ? { reviewCategory: options.reviewCategory } : {}),
+      ...(options?.wordbookView !== undefined ? { wordbookView: options.wordbookView } : {}),
+      ...(options?.lookupTab !== undefined ? { lookupTab: options.lookupTab } : {}),
+    });
+    if (options?.reviewCategory !== undefined) {
+      setReviewCategory(options.reviewCategory);
+    }
+    if (options?.wordbookView !== undefined) {
+      setWordbookView(options.wordbookView);
+    }
+    if (options?.lookupTab !== undefined) {
+      setLookupTab(options.lookupTab);
+    }
+    setActiveTab(nextTab);
+  }
 
   const dueCount = deck.filter((c) => isCardDue(c)).length;
   const startOfTodayMs = new Date().setHours(0, 0, 0, 0);
@@ -525,7 +677,32 @@ export default function App() {
     if (!trimmed) return;
 
     const normalized = trimmed.toLowerCase();
+    const originSnapshot = currentSnapshotRef.current;
+    let pushedOrigin = false;
+    if (originSnapshot.tab !== 'lookup' || originSnapshot.lookupTab !== 'text') {
+      pushNavHistory({ tab: 'lookup', lookupTab: 'text' });
+      pushedOrigin = true;
+    }
+
+    const pushOriginForResolvedWord = (entry: DictionaryEntry) => {
+      if (pushedOrigin || forceRefresh) return;
+      if (
+        entry.word.trim().toLowerCase() !== originSnapshot.entry.word.trim().toLowerCase()
+      ) {
+        const updated = [...navHistoryRef.current.slice(-29), originSnapshot];
+        navHistoryRef.current = updated;
+        setNavHistory(updated);
+        try {
+          window.history.pushState({ lexiatlasHistory: true }, '');
+        } catch {
+          // Ignore restricted iframe history API failures
+        }
+        pushedOrigin = true;
+      }
+    };
+
     setLookupError(null);
+    setLookupTab('text');
     setActiveTab('lookup');
 
     // Layer 1: Static Offline Core Dictionary (0ms)
@@ -536,6 +713,7 @@ export default function App() {
         abortControllerRef.current?.abort();
         activeRequestIdRef.current++;
         setIsLookingUp(false);
+        pushOriginForResolvedWord(offlineHit);
         commitCachedEntry(offlineHit, trimmed, 'offline');
         return;
       }
@@ -545,6 +723,7 @@ export default function App() {
         abortControllerRef.current?.abort();
         activeRequestIdRef.current++;
         setIsLookingUp(false);
+        pushOriginForResolvedWord(lookupCache[normalized]);
         commitCachedEntry(lookupCache[normalized], trimmed, 'local');
         return;
       }
@@ -564,6 +743,7 @@ export default function App() {
         const preloadedHit = await findPreloadedCeecEntry(trimmed);
         if (requestId !== activeRequestIdRef.current) return;
         if (preloadedHit) {
+          pushOriginForResolvedWord(preloadedHit);
           commitCachedEntry(preloadedHit, trimmed, 'preloaded');
           setIsLookingUp(false);
           return;
@@ -577,6 +757,7 @@ export default function App() {
         const sharedHit = await sharedMod.getSharedDictionaryEntry(trimmed);
         if (requestId !== activeRequestIdRef.current) return;
         if (sharedHit) {
+          pushOriginForResolvedWord(sharedHit);
           commitCachedEntry(sharedHit, trimmed, 'shared');
           setIsLookingUp(false);
           return;
@@ -588,6 +769,7 @@ export default function App() {
       if (requestId !== activeRequestIdRef.current) return;
 
       const resolvedSource: LookupSourceType = entry.isFallback ? 'fallback' : 'ai';
+      pushOriginForResolvedWord(entry);
       commitCachedEntry(entry, trimmed, resolvedSource);
       if (!entry.isFallback) {
         void sharedMod.saveSharedDictionaryEntry(entry, trimmed, forceRefresh);
@@ -1206,7 +1388,7 @@ export default function App() {
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
-            onClick={() => setActiveTab('lookup')}
+            onClick={() => navigateToTab('lookup')}
             className="font-display-serif text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 text-left"
           >
             詞境 LexiAtlas
@@ -1219,7 +1401,7 @@ export default function App() {
           >
             <button
               type="button"
-              onClick={() => setActiveTab('lookup')}
+              onClick={() => navigateToTab('lookup')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                 activeTab === 'lookup'
                   ? 'text-slate-900 border-sky-700 font-semibold'
@@ -1230,7 +1412,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('review')}
+              onClick={() => navigateToTab('review')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                 activeTab === 'review'
                   ? 'text-slate-900 border-sky-700 font-semibold'
@@ -1241,7 +1423,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('quiz')}
+              onClick={() => navigateToTab('quiz')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                 activeTab === 'quiz'
                   ? 'text-slate-900 border-sky-700 font-semibold'
@@ -1252,7 +1434,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('wordbook')}
+              onClick={() => navigateToTab('wordbook')}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                 activeTab === 'wordbook'
                   ? 'text-slate-900 border-sky-700 font-semibold'
@@ -1283,7 +1465,7 @@ export default function App() {
             <PWAInstallButton />
             <button
               type="button"
-              onClick={() => setActiveTab('review')}
+              onClick={() => navigateToTab('review')}
               className="px-4 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
             >
               {dueCount > 0 ? `開始複習 (${dueCount})` : '開始複習'}
@@ -1307,7 +1489,7 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => navigateToTab(item.id)}
               className={`px-3 py-1.5 rounded-md whitespace-nowrap shrink-0 ${
                 activeTab === item.id
                   ? 'bg-sky-50 text-sky-800 font-semibold'
@@ -1324,6 +1506,22 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8">
+        {navHistory.length > 0 ? (
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={handleGoBack}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-sky-700 hover:text-sky-800 rounded-lg shadow-2xs transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>返回上一頁</span>
+              <span className="text-slate-400 font-normal">
+                · {formatSnapshotLabel(navHistory[navHistory.length - 1])}
+              </span>
+            </button>
+          </div>
+        ) : null}
+
         {activeTab === 'lookup' ? (
           <LookupWorkspace
             currentEntry={currentEntry}
@@ -1335,11 +1533,16 @@ export default function App() {
             recentWords={recentWords}
             streakDays={stats.streakDays}
             todayReviewCount={stats.todayReviewCount}
+            lookupTab={lookupTab}
+            onChangeLookupTab={(nextSubTab) => {
+              pushNavHistory({ tab: 'lookup', lookupTab: nextSubTab });
+              setLookupTab(nextSubTab);
+            }}
             onLookupWord={handleLookupWord}
             onAddToDeck={handleAddToDeck}
             onUpdateCardTags={handleUpdateCardTags}
             onBatchAddWords={handleBatchAddWords}
-            onStartReview={() => setActiveTab('review')}
+            onStartReview={() => navigateToTab('review')}
           />
         ) : (
           <Suspense fallback={<TabLoadingFallback />}>
@@ -1347,21 +1550,29 @@ export default function App() {
               <SrsReviewWorkspace
                 deck={deck}
                 selectedCategory={reviewCategory}
-                onSelectCategory={setReviewCategory}
+                onSelectCategory={(nextCategory) => {
+                  pushNavHistory({ tab: 'review', reviewCategory: nextCategory });
+                  setReviewCategory(nextCategory);
+                }}
                 onRateCard={handleRateCard}
                 onUpdateNote={handleUpdateNote}
                 onUpdateCardTags={handleUpdateCardTags}
                 onOpenTagManager={() => {
                   setOpenWordbookTagManager(true);
-                  setActiveTab('wordbook');
+                  navigateToTab('wordbook', { wordbookView: 'my-deck' });
                 }}
-                onBackToLookup={() => setActiveTab('lookup')}
+                onBackToLookup={() => navigateToTab('lookup')}
               />
             ) : activeTab === 'quiz' ? (
               <ClozeQuizWorkspace
                 deck={deck}
+                subMode={quizSubMode}
+                onChangeSubMode={(nextMode) => {
+                  pushNavHistory({ tab: 'quiz', quizSubMode: nextMode });
+                  setQuizSubMode(nextMode);
+                }}
                 onApplyQuizPenalty={handleApplyQuizPenalty}
-                onGoToReview={() => setActiveTab('review')}
+                onGoToReview={() => navigateToTab('review')}
               />
             ) : (
               <WordbookWorkspace
@@ -1377,13 +1588,25 @@ export default function App() {
                 isSigningIn={isSigningIn}
                 initialOpenTagManager={openWordbookTagManager}
                 onConsumeOpenTagManager={() => setOpenWordbookTagManager(false)}
+                viewMode={wordbookView}
+                onChangeViewMode={(nextView) => {
+                  pushNavHistory({ tab: 'wordbook', wordbookView: nextView });
+                  setWordbookView(nextView);
+                }}
                 onSignInCloud={() => {
                   void handleSignInCloud();
                 }}
                 onManualSync={handleManualSync}
                 onInspectInDictionary={(entry) => {
+                  pushNavHistory({
+                    tab: 'lookup',
+                    entry,
+                    lookupTab: 'text',
+                    lookupSource: 'local',
+                  });
                   setCurrentEntry(entry);
                   setLookupSource('local');
+                  setLookupTab('text');
                   setActiveTab('lookup');
                 }}
                 onLookupWord={(word) => handleLookupWord(word)}
@@ -1396,8 +1619,7 @@ export default function App() {
                 onRenameGlobalTag={handleRenameGlobalTag}
                 onDeleteGlobalTag={handleDeleteGlobalTag}
                 onStartReviewCategory={(category) => {
-                  setReviewCategory(category);
-                  setActiveTab('review');
+                  navigateToTab('review', { reviewCategory: category });
                 }}
                 onImportDeck={handleImportDeck}
                 onRestoreStarterPack={handleRestoreStarterPack}

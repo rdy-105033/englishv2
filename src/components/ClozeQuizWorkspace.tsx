@@ -24,10 +24,12 @@ const WritingPracticeWorkspace = lazy(() =>
   import('./WritingPracticeWorkspace').then((m) => ({ default: m.WritingPracticeWorkspace }))
 );
 
-type QuizSubMode = 'cloze' | 'mcq' | 'writing';
+export type QuizSubMode = 'cloze' | 'mcq' | 'writing';
 
 interface ClozeQuizWorkspaceProps {
   deck: SrsCard[];
+  subMode?: QuizSubMode;
+  onChangeSubMode?: (mode: QuizSubMode) => void;
   onApplyQuizPenalty: (wrongWords: string[]) => void;
   onGoToReview: () => void;
 }
@@ -41,10 +43,14 @@ const TOPIC_OPTIONS = [
 
 export function ClozeQuizWorkspace({
   deck,
+  subMode: controlledSubMode,
+  onChangeSubMode,
   onApplyQuizPenalty,
   onGoToReview,
 }: ClozeQuizWorkspaceProps) {
-  const [subMode, setSubMode] = useState<QuizSubMode>('cloze');
+  const [internalSubMode, setInternalSubMode] = useState<QuizSubMode>('cloze');
+  const subMode = controlledSubMode ?? internalSubMode;
+  const setSubMode = onChangeSubMode ?? setInternalSubMode;
   const [sourceMode, setSourceMode] = useState<'priority' | 'all' | 'ceec'>('priority');
   const [ceecLevel, setCeecLevel] = useState<CeecLevel | 'all'>(4);
   const [ceecDrawTick, setCeecDrawTick] = useState(0);
